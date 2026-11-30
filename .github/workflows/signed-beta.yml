@@ -148,6 +148,7 @@ jobs:
                 echo "::error::xcodebuild reports a distribution or App Store Connect error (text not published)"
               fi
               probe() { if grep -qiE -- "$1" <<< "$errs"; then echo "::error::  category: $2"; fi; }
+              echo "::error::error lines found in the log: $(grep -c . <<< "$errs" || true)"
               probe '\.swift:[0-9]+(:[0-9]+)?: error:' "a Swift compile error"
               probe 'unable to authenticate|authentication credentials|authentication failed|status code:? ?40[13]' "the App Store Connect key was rejected"
               probe 'no signing certificate|signing certificate|no certificate|code signing identit' "a signing certificate problem"
@@ -257,6 +258,7 @@ jobs:
                 echo "::error::xcodebuild reports a distribution or App Store Connect error (text not published)"
               fi
               probe() { if grep -qiE -- "$1" <<< "$errs"; then echo "::error::  category: $2"; fi; }
+              echo "::error::error lines found in the log: $(grep -c . <<< "$errs" || true)"
               probe '\.swift:[0-9]+(:[0-9]+)?: error:' "a Swift compile error"
               probe 'unable to authenticate|authentication credentials|authentication failed|status code:? ?40[13]' "the App Store Connect key was rejected"
               probe 'no signing certificate|signing certificate|no certificate|code signing identit' "a signing certificate problem"
