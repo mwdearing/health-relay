@@ -148,6 +148,8 @@ jobs:
                 mkdir -p "$RUNNER_TEMP/diag"
                 if age -r "$AGE_RECIPIENT" -o "$RUNNER_TEMP/diag/$name.log.age" "$log"; then
                   echo "::notice::encrypted $name log written for the diagnostic artifact"
+                else
+                  rm -f "$RUNNER_TEMP/diag/$name.log.age"
                 fi
               fi
               local errs
@@ -267,6 +269,8 @@ jobs:
                 mkdir -p "$RUNNER_TEMP/diag"
                 if age -r "$AGE_RECIPIENT" -o "$RUNNER_TEMP/diag/$name.log.age" "$log"; then
                   echo "::notice::encrypted $name log written for the diagnostic artifact"
+                else
+                  rm -f "$RUNNER_TEMP/diag/$name.log.age"
                 fi
               fi
               local errs
