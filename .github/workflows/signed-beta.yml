@@ -152,6 +152,7 @@ jobs:
               # Publish a line only if it is plain words: letters, spaces and basic punctuation, no digits, paths,
               # @ or identifiers. Anything else is dropped, so nothing that could identify a machine or account is printed.
               while IFS= read -r line; do
+                [[ "$line" == *"error: "* ]] || continue
                 msg="${line#*error: }"
                 if [[ "$msg" =~ ^[A-Za-z][A-Za-z\ ,\'\(\)\-]{5,160}$ ]]; then
                   echo "::error::xcodebuild: $msg"
@@ -270,6 +271,7 @@ jobs:
               # Publish a line only if it is plain words: letters, spaces and basic punctuation, no digits, paths,
               # @ or identifiers. Anything else is dropped, so nothing that could identify a machine or account is printed.
               while IFS= read -r line; do
+                [[ "$line" == *"error: "* ]] || continue
                 msg="${line#*error: }"
                 if [[ "$msg" =~ ^[A-Za-z][A-Za-z\ ,\'\(\)\-]{5,160}$ ]]; then
                   echo "::error::xcodebuild: $msg"
