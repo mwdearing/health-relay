@@ -545,3 +545,12 @@ def test_the_archive_check_refuses_empty_values() -> None:
         "HealthBridgeSourceCommit",
     ):
         assert f"same {key} " in run, key
+
+
+def test_failure_publishes_only_plain_word_error_lines() -> None:
+    text = WORKFLOW.read_text()
+    # Each failure branch prints a line only when it is plain words after "error: ".
+    assert text.count("while IFS= read -r line; do") == 2
+    assert text.count('msg="${line#*error: }"') == 2
+    assert text.count("[A-Za-z][A-Za-z\\ ,\\'\\(\\)\\-]{5,160}$") == 2
+    assert text.count('echo "::error::xcodebuild: $msg"') == 2
