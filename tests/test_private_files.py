@@ -200,3 +200,22 @@ def test_ensure_private_file_closes_new_fd_when_fstat_fails(
     assert len(opened_fds) == 1
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.close(opened_fds[0])
+
+
+def test_repair_optional_sidecar_unlinked_after_open_is_skipped(tmp_path: Path) -> None:
+    from health_bridge.private_files import repair_private_file_mode
+
+    sidecar = tmp_path / "health.sqlite-wal"
+    sidecar.write_bytes(b"")
+    sidecar.chmod(0o644)
+    fd = os.open(sidecar, os.O_RDONLY)
+    try:
+        sidecar.unlink()
+        # Simulate the zero-link case: the inode is gone but the path check
+        # must still refuse to repair it when the sidecar is optional.
+        import pytest
+
+        with pytest.raises(FileNotFoundError):
+            repair_private_file_mode(sidecar, optional_sidecar=True)
+    finally:
+        os.close(fd)

@@ -192,10 +192,25 @@ def _open_or_create_private_file(path: Path) -> int:
         return fd
 
 
-def repair_private_file_mode(path: Path) -> None:
-    """Repair an existing private file without following its final symlink."""
+def repair_private_file_mode(path: Path, *, optional_sidecar: bool = False) -> None:
+    """Repair an existing private file without following its final symlink.
+
+    With ``optional_sidecar`` a SQLite sidecar that was unlinked after the
+    existence check (zero link count) raises ``FileNotFoundError`` instead of
+    being repaired, so the caller can skip it.
+    """
     fd = _open_existing_private_file(path, writable=False)
     try:
+        entry = os.fstat(fd)
+        if (
+            optional_sidecar
+            and entry.st_nlink == 0
+            and stat.S_ISREG(entry.st_mode)
+            and (not hasattr(os, "getuid") or entry.st_uid == os.getuid())
+        ):
+            _ = path.lstat()
+            msg = f"optional sidecar was unlinked: {path}"
+            raise FileNotFoundError(msg)
         apply_private_file_mode(fd, path)
     finally:
         os.close(fd)
