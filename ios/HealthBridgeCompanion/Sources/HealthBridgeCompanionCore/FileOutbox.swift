@@ -422,6 +422,18 @@ public enum FileOutboxCoreLaneUploadProof: String, Codable, Equatable, Sendable 
     case workouts
 }
 
+/// Result of quarantining one item: the stored record and the cursor checkpoint of the
+/// enqueue transaction that was dropped with it (nil when that transaction had none).
+public struct FileOutboxQuarantineOutcome: Equatable, Sendable {
+    public let record: FileOutboxQuarantineRecord
+    public let cursorCheckpoint: FileOutboxCursorCheckpoint?
+
+    public init(record: FileOutboxQuarantineRecord, cursorCheckpoint: FileOutboxCursorCheckpoint?) {
+        self.record = record
+        self.cursorCheckpoint = cursorCheckpoint
+    }
+}
+
 public struct FileOutboxCursorCheckpoint: Codable, Equatable, Sendable {
     public let receiverIdentity: String
     public let sourceKey: String
@@ -1228,6 +1240,24 @@ public final class FileOutbox {
         statusCode: Int,
         at now: Date = Date()
     ) throws -> FileOutboxQuarantineRecord? {
+        try quarantineItemReturningCheckpoint(
+            id: id,
+            reason: reason,
+            statusCode: statusCode,
+            at: now
+        )?.record
+    }
+
+    /// Same as `quarantineItem`, and also returns the cursor checkpoint of the enqueue
+    /// transaction that was dropped. The caller advances the lane cursor past the rejected
+    /// window with that checkpoint, without an upload proof: the receiver never accepted
+    /// the data, so nothing is claimed for it. The quarantined payload stays on device.
+    public func quarantineItemReturningCheckpoint(
+        id: String,
+        reason: PermanentUploadRejection,
+        statusCode: Int,
+        at now: Date = Date()
+    ) throws -> FileOutboxQuarantineOutcome? {
         try requireUploadAdmission()
         guard Self.isSafeItemID(id) else { return nil }
         try requireDirectRetirementAllowed(itemID: id)
@@ -1265,7 +1295,9 @@ public final class FileOutbox {
         // Drop the owning transaction first: if the payload moved first, recovery would
         // treat the transaction as incomplete and delete its remaining payloads.
         var transactions = try loadEnqueueTransactions()
+        var droppedCheckpoint: FileOutboxCursorCheckpoint?
         if let index = transactions.firstIndex(where: { $0.entries.contains { $0.id == id } }) {
+            droppedCheckpoint = transactions[index].cursorCheckpoint
             transactions.remove(at: index)
             try persistEnqueueTransactions(transactions)
         }
@@ -1279,7 +1311,10 @@ public final class FileOutbox {
             try Self.applySensitiveFileAttributes(to: destinationURL, fileManager: fileManager)
         }
         _ = try reconciledManifest()
-        return duplicate ?? record
+        return FileOutboxQuarantineOutcome(
+            record: duplicate ?? record,
+            cursorCheckpoint: droppedCheckpoint
+        )
     }
 
     /// Quarantined uploads that still have their payload, oldest first.

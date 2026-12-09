@@ -86,6 +86,49 @@ final class UploadQuarantineTests: XCTestCase {
         XCTAssertNil(completion.responseErrorCode)
     }
 
+    func testQuarantineReturnsTheDroppedTransactionCursorCheckpoint() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let checkpoint = FileOutboxCursorCheckpoint(
+            receiverIdentity: "receiver-a",
+            sourceKey: "synthetic-source",
+            cursorKind: "synthetic-anchor",
+            cursorValue: "synthetic-cursor-2"
+        )
+        let items = try outbox.enqueueSequence(
+            [Data("synthetic-rejected-payload".utf8)],
+            receiverIdentity: "receiver-a",
+            cursorCheckpoint: checkpoint
+        )
+
+        let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: items[0].id,
+            reason: .invalidPayload,
+            statusCode: 422
+        ))
+
+        XCTAssertEqual(outcome.cursorCheckpoint, checkpoint)
+        XCTAssertEqual(outcome.record.itemID, items[0].id)
+        XCTAssertNil(try outbox.pendingCursorCheckpoint())
+        XCTAssertEqual(try outbox.quarantinedItems(), [outcome.record])
+    }
+
+    func testQuarantineWithoutCheckpointReturnsNilCheckpoint() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let item = try outbox.enqueue(Data("synthetic-rejected-payload".utf8), receiverIdentity: "receiver-a")
+
+        let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: item.id,
+            reason: .payloadTooLarge,
+            statusCode: 413
+        ))
+
+        XCTAssertNil(outcome.cursorCheckpoint)
+    }
+
     func testQuarantiningTheHeadLetsLaterItemsBeUploaded() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

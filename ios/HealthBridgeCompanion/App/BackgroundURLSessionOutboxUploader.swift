@@ -965,11 +965,15 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .accepted)
                 },
                 quarantine: { itemID, rejection, statusCode in
-                    _ = try outbox.quarantineItem(
+                    let outcome = try outbox.quarantineItemReturningCheckpoint(
                         id: itemID,
                         reason: rejection,
                         statusCode: statusCode
                     )
+                    if let checkpoint = outcome?.cursorCheckpoint {
+                        try self.directCursorFinalizer(outbox: outbox)
+                            .advanceCursorPastQuarantine(checkpoint)
+                    }
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .rejected)
                 }
             )

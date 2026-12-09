@@ -6918,11 +6918,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     try requireCurrentConnectionGeneration(expectedGeneration)
                     // A storage error here must not escape and discard this flush's counts: the
                     // item then counts as failed and is retried or quarantined on the next flush.
-                    if (try? outbox.quarantineItem(
+                    if let outcome = try? outbox.quarantineItemReturningCheckpoint(
                         id: item.id,
                         reason: rejection,
                         statusCode: statusCode
-                    )) != nil {
+                    ) {
+                        // Move the lane cursor past the rejected window so the next sync does
+                        // not rebuild and re-reject the same bytes. No upload proof is recorded.
+                        if let checkpoint = outcome.cursorCheckpoint {
+                            try? cursorFinalizer.advanceCursorPastQuarantine(checkpoint)
+                        }
                         outbox.noteDiagnosticDelivery(itemID: item.id, outcome: .rejected)
                         quarantinedCount += 1
                         noteQuarantinedUpload(rejection, statusCode: statusCode)
