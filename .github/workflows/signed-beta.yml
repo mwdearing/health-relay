@@ -52,8 +52,10 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_FROM_API: "1"
+        continue-on-error: true
         run: brew install age
         # Runs before any signing secret is written to the runner, so the formula install never sees them.
+        # Optional: a failed install only means no diagnostic artifact; it never fails the signed build.
 
       - name: Show Xcode version
         run: xcodebuild -version
