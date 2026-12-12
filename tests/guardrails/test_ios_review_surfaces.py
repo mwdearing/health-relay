@@ -51,9 +51,9 @@ def test_disk_space_apis_are_declared_in_the_privacy_manifest_or_absent() -> Non
         # Undeclared disk-space use is a privacy-manifest gap.
         assert offenders == []
     else:
-        # A declared category with no disk-space call in the code is an unneeded declaration.
+        # A declared category with no disk-space call is an unneeded declaration.
         assert offenders, (
-            "NSPrivacyAccessedAPICategoryDiskSpace is declared but no disk-space API is used"
+            "DiskSpace category is declared but no disk-space API is used"
         )
 
 
