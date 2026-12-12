@@ -64,7 +64,7 @@ jobs:
           echo "ios=$ios" >> "$GITHUB_OUTPUT"
 
   build-and-test:
-    name: Swift tests and unsigned app builds
+    name: Swift build and tests (macOS)
     needs: changes
     if: needs.changes.outputs.ios == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: macos-26
@@ -141,3 +141,45 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+
+  # Required status check ("Swift tests and unsigned app builds" in the pipeline ruleset).
+  # It always reports on every pull request, so the ruleset never waits on a skipped job.
+  # Passes when the macOS build succeeded, or when the build was skipped on purpose: no
+  # iOS-relevant files changed, or the pull request is still a draft. Fails on any other outcome.
+  swift-check:
+    name: Swift tests and unsigned app builds
+    needs: [changes, build-and-test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Decide the Swift check result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+          IOS: ${{ needs.changes.outputs.ios }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change detection did not succeed ($CHANGES_RESULT)."
+            exit 1
+          fi
+          case "$BUILD_RESULT" in
+            success)
+              echo "macOS Swift build and tests passed."
+              exit 0 ;;
+            skipped)
+              if [ "$IOS" = "false" ]; then
+                echo "No iOS-relevant change in this pull request: macOS build not needed."
+                exit 0
+              fi
+              if [ "$DRAFT" = "true" ]; then
+                echo "Draft pull request: macOS build runs once it is marked ready for review."
+                exit 0
+              fi
+              echo "::error::iOS build was skipped although iOS-relevant files changed."
+              exit 1 ;;
+            *)
+              echo "::error::macOS Swift build and tests ended with: $BUILD_RESULT"
+              exit 1 ;;
+          esac
