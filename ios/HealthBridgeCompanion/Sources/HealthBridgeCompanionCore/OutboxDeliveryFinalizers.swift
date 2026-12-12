@@ -91,6 +91,18 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
     }
 
     private func finalizeCursor(_ checkpoint: FileOutboxCursorCheckpoint) throws {
+        try saveCursor(checkpoint)
+        finalizeUploadProof(checkpoint)
+    }
+
+    /// Advances the lane cursor past a permanently rejected window that was quarantined.
+    /// Only the cursor moves. No upload proof is recorded, because the receiver never
+    /// accepted the data; the quarantined payload stays on device for review.
+    public func advanceCursorPastQuarantine(_ checkpoint: FileOutboxCursorCheckpoint) throws {
+        try saveCursor(checkpoint)
+    }
+
+    private func saveCursor(_ checkpoint: FileOutboxCursorCheckpoint) throws {
         if try cursorStore.cursorValue(
             receiverBindingID: checkpoint.receiverIdentity,
             sourceKey: checkpoint.sourceKey,
@@ -103,7 +115,6 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
                 cursorKind: checkpoint.cursorKind
             )
         }
-        finalizeUploadProof(checkpoint)
     }
 
     private func finalizationRecord(
