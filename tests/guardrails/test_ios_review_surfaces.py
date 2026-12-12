@@ -52,7 +52,9 @@ def test_disk_space_apis_are_declared_in_the_privacy_manifest_or_absent() -> Non
         assert offenders == []
     else:
         # A declared category with no disk-space call in the code is an unneeded declaration.
-        assert offenders, "NSPrivacyAccessedAPICategoryDiskSpace is declared but no disk-space API is used"
+        assert offenders, (
+            "NSPrivacyAccessedAPICategoryDiskSpace is declared but no disk-space API is used"
+        )
 
 
 def test_unused_icloud_key_value_store_entitlement_is_not_granted() -> None:
