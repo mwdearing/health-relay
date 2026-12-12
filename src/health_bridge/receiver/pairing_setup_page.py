@@ -209,7 +209,9 @@ def _renewal_command(
     if bundle.transport == ReceiverTransport.MAILBOX:
         parts.append("--transport icloud-mailbox")
         parts.append('--mailbox-root "$HEALTH_BRIDGE_MAILBOX_ROOT"')
-        parts.append('--icloud-container-identifier "$HEALTH_BRIDGE_ICLOUD_CONTAINER_IDENTIFIER"')
+        parts.append(
+            '--icloud-container-identifier "$HEALTH_BRIDGE_ICLOUD_CONTAINER_IDENTIFIER"'
+        )
     parts.append(_CMD_PAGE)
     return html.escape(" ".join(parts), quote=True)
 
