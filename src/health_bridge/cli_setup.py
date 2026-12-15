@@ -439,14 +439,22 @@ def _hostname_notice(*, scheme: str, host: str) -> str | None:
             "Bonjour .local works only on a multicast-capable reachable LAN. The "
             "iPhone must allow Local Network access."
         )
-    if scheme != "http" or "." not in bare:
+    if scheme != "http":
+        return None
+    try:
+        ipaddress.ip_address(bare)
+    except ValueError:
+        pass
+    else:
+        return None
+    # A trailing dot makes a fully qualified name, which ATS treats as dotted.
+    if "." not in bare and not host.endswith("."):
         return None
     return (
         "The HealthRelay iPhone app will block plain HTTP to this hostname "
         "(App Transport Security), and a Safari check of /health will not show "
-        "it. Plain HTTP works only to an IP address, a single-label name, or a "
-        "Bonjour .local name. Use an HTTPS receiver URL (Route A or B) or the "
-        "receiver's IP address."
+        "it. Use an HTTPS receiver URL (Route A or B) or the receiver's IP "
+        "address."
     )
 
 
