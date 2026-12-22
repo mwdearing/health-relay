@@ -536,6 +536,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     private let readDailyActivityAggregates: (@MainActor (
         [String], Date, Date, Calendar
     ) async throws -> [HealthKitDailyActivityAggregate])?
+    private let requestProjectionReadAuthorization: (@MainActor ([String]) async throws -> Void)?
     private let scheduleDirectBackgroundUploads: (@MainActor () async throws -> Int)?
     private let cancelInheritedLegacyUploads: @MainActor () async -> BackgroundUploadCancellationResult
     private let terminalBackgroundPayloadDrain: (@MainActor () async -> Bool)?
@@ -545,6 +546,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     private weak var automaticSyncRuntime: AutomaticSyncRuntime?
     private var backgroundAutomaticSyncFailure: AutomaticSyncDiagnosticFailure?
     private var backgroundAutomaticSyncQuerySucceeded = false
+    private var backgroundAutomaticSyncUnknownStatistics = false
     private var lastOutboxNotice = ""
     /// First server rejection seen by the current Sync Now run, so the run can end in an error
     /// instead of reporting success while every upload was refused.
@@ -615,7 +617,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         },
         terminalBackgroundPayloadDrain: (@MainActor () async -> Bool)? = nil,
         terminalRecoveryDrainTimeoutNanoseconds: UInt64 = 5_000_000_000,
-        syncConsentStore: SyncConsentStore = SyncConsentStore()
+        syncConsentStore: SyncConsentStore = SyncConsentStore(),
+        requestProjectionReadAuthorization: (@MainActor ([String]) async throws -> Void)? = nil
     ) {
         let pendingPairingMayExist: Bool
         do {
@@ -684,6 +687,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         self.readAnchoredStepChanges = readAnchoredStepChanges
         self.automaticSyncEligibleTypeCodesForTesting = automaticSyncEligibleTypeCodesForTesting
         self.readDailyActivityAggregates = readDailyActivityAggregates
+        self.requestProjectionReadAuthorization = requestProjectionReadAuthorization
         self.scheduleDirectBackgroundUploads = scheduleDirectBackgroundUploads
         self.cancelInheritedLegacyUploads = cancelInheritedLegacyUploads
         self.terminalBackgroundPayloadDrain = terminalBackgroundPayloadDrain
@@ -3976,6 +3980,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         statusIsError = false
         backgroundAutomaticSyncFailure = nil
         backgroundAutomaticSyncQuerySucceeded = false
+        backgroundAutomaticSyncUnknownStatistics = false
         let pendingBefore = trustedPendingOutboxCount()
         switch typeCode {
         case HealthBridgeHealthType.steps.typeCode:
@@ -4036,6 +4041,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         guard let pendingAfter else { return .blocked }
         if pendingAfter > (pendingBefore ?? pendingAfter) {
             return .payloadEnqueued
+        }
+        if backgroundAutomaticSyncUnknownStatistics {
+            return .unknownAvailabilityCovering(retirementGenerations)
         }
         guard backgroundAutomaticSyncQuerySucceeded else { return .blocked }
         return .noPayloadCovering(retirementGenerations)
@@ -4602,7 +4610,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusIsError = false
             statusMessage = "Reading anchored Step Count changes from HealthKit..."
             if executionMode.shouldRequestReadAuthorization {
-                try await HealthStoreAuthorizer().requestReadAuthorization(healthTypes: [.steps])
+                if let requestProjectionReadAuthorization {
+                    try await requestProjectionReadAuthorization(["steps"])
+                } else {
+                    try await HealthStoreAuthorizer().requestReadAuthorization(healthTypes: [.steps])
+                }
             }
             let now = Date()
             let calendar = utcCalendar()
@@ -4803,7 +4815,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusIsError = false
             statusMessage = "Reading HealthKit daily activity totals..."
             if executionMode.shouldRequestReadAuthorization {
-                try await HealthStoreAuthorizer().requestReadAuthorization(typeCodes: typeCodes)
+                if let requestProjectionReadAuthorization {
+                    try await requestProjectionReadAuthorization(typeCodes)
+                } else {
+                    try await HealthStoreAuthorizer().requestReadAuthorization(typeCodes: typeCodes)
+                }
             }
             let now = Date()
             let calendar = Calendar.current
