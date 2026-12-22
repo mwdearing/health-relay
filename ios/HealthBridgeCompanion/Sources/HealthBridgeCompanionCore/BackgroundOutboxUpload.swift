@@ -550,6 +550,20 @@ public enum BackgroundUploadLedgerReconciler {
     ) -> [BackgroundUploadTaskOwnership] {
         records.filter { $0.completion == nil && !liveTaskIDs.contains($0.taskID) }
     }
+
+    /// Reclaims only records that were already absent from the session on the previous pass.
+    /// A record absent once may belong to a task that is about to be registered, or to a
+    /// callback that is still finishing, so it is confirmed on a second pass before removal.
+    public static func confirmedOrphans(
+        records: [BackgroundUploadTaskOwnership],
+        liveTaskIDs: Set<Int>,
+        previouslySuspected: Set<Int>
+    ) -> (confirmed: [BackgroundUploadTaskOwnership], suspected: Set<Int>) {
+        let absent = orphans(records: records, liveTaskIDs: liveTaskIDs)
+        let confirmed = absent.filter { previouslySuspected.contains($0.taskID) }
+        let suspected = Set(absent.map(\.taskID)).subtracting(confirmed.map(\.taskID))
+        return (confirmed, suspected)
+    }
 }
 
 public enum BackgroundOutboxUploadCompletionPolicy {

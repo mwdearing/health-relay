@@ -780,6 +780,9 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
     /// session. Without this a failed save leaves the ledger non-empty on every launch, which
     /// blocks scheduling, cancellation certification, reset and reconnect.
     @MainActor
+    /// Task IDs absent from the session on the last pass; see `confirmedOrphans`.
+    private var previouslySuspectedOrphanTaskIDs = Set<Int>()
+
     private func reconcileOrphanedOwnershipRecords() async {
         guard let taskOwnershipStore,
               let candidates = try? taskOwnershipStore.records().filter({ $0.completion == nil }),
@@ -793,10 +796,12 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
         ) else {
             return
         }
-        let orphans = BackgroundUploadLedgerReconciler.orphans(
+        let (orphans, suspected) = BackgroundUploadLedgerReconciler.confirmedOrphans(
             records: candidates,
-            liveTaskIDs: Set(liveTasks.map(\.taskIdentifier))
+            liveTaskIDs: Set(liveTasks.map(\.taskIdentifier)),
+            previouslySuspectedOrphanTaskIDs
         )
+        previouslySuspectedOrphanTaskIDs = suspected
         for orphan in orphans {
             // A callback may have saved its completion while the session was enumerated.
             guard let current = try? taskOwnershipStore.record(forTaskID: orphan.taskID),

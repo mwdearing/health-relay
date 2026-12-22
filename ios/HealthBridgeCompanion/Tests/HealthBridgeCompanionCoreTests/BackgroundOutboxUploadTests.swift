@@ -3,6 +3,55 @@ import XCTest
 @testable import HealthBridgeCompanionCore
 
 final class BackgroundOutboxUploadTests: XCTestCase {
+    func testOrphanIsOnlyReclaimedOnTheSecondAbsentPass() {
+        let record = BackgroundUploadTaskOwnership(
+            taskID: 7,
+            itemID: "item-7",
+            receiverGeneration: "gen",
+            receiverBindingID: "bind"
+        )
+        // First pass: absent once. It may be a task that is about to be registered or a
+        // callback still finishing, so it is only suspected.
+        let first = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: []
+        )
+        XCTAssertTrue(first.confirmed.isEmpty)
+        XCTAssertEqual(first.suspected, [7])
+
+        // Second pass, still absent: confirmed and reclaimed.
+        let second = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: first.suspected
+        )
+        XCTAssertEqual(second.confirmed.map(\.taskID), [7])
+        XCTAssertTrue(second.suspected.isEmpty)
+    }
+
+    func testTaskThatAppearsBetweenPassesIsNeverReclaimed() {
+        let record = BackgroundUploadTaskOwnership(
+            taskID: 9,
+            itemID: "item-9",
+            receiverGeneration: "gen",
+            receiverBindingID: "bind"
+        )
+        let first = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: []
+        )
+        // The task is registered before the next pass, so it is live and not an orphan.
+        let second = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [9],
+            previouslySuspected: first.suspected
+        )
+        XCTAssertTrue(second.confirmed.isEmpty)
+        XCTAssertTrue(second.suspected.isEmpty)
+    }
+
     func testReceiverUploadRequestFactoryBuildsTokenBackedJSONPostWithoutBody() throws {
         let url = try XCTUnwrap(URL(string: "https://receiver.example.test/v1/batches"))
 
