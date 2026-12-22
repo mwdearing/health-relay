@@ -54,7 +54,7 @@ final class ProjectionChunkCursorPlacementTests: XCTestCase {
             generatedAt: chunk.generatedAt, exportWindow: chunk.exportWindow,
             sources: chunk.sources, healthTypes: chunk.healthTypes, samples: [],
             workouts: chunk.workouts, sleepSessions: chunk.sleepSessions, deletedRecords: [],
-            sync: HealthBridgeSyncContext(syncWindow: chunk.sync.syncWindow, cursors: [])
+            sync: HealthBridgeSyncContext(syncWindow: chunk.sync.syncWindow, cursors: chunk.sync.cursors)
         )
         let appended = try observation().appending(to: empty, carriesOrdinaryCursors: true)
 
