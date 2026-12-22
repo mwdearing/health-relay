@@ -1,0 +1,192 @@
+"""Receiver accepts the daily projection observation cursor from the Swift app.
+
+Synthetic data only. Ingests steps and daily-aggregate batches carrying the
+cursor into a temporary database and checks the samples and the daily total.
+"""
+
+import json
+import sqlite3
+from pathlib import Path
+
+from health_bridge.contract import HealthBridgeBatchV1
+from health_bridge.contract.batch_v1 import (
+    HealthType,
+    Sample,
+    Source,
+    SyncContext,
+    SyncCursor,
+    TimeWindow,
+)
+from health_bridge.ingest import ingest_batch
+
+SOURCE_KEY = "synthetic.phone"
+WINDOW = TimeWindow(start_time="2026-07-18T00:00:00Z", end_time="2026-07-19T00:00:00Z")
+OBSERVATION_KIND = "daily_projection_observation:steps"
+
+
+def _observation_value() -> str:
+    return json.dumps(
+        {
+            "namespace": "11111111-2222-3333-4444-555555555555",
+            "sequence": 1,
+            "type_code": "steps",
+            "raw_intervals": [
+                {
+                    "client_record_id": "synthetic-probe-steps-1",
+                    "start_time": "2026-07-18T08:00:00Z",
+                    "end_time": "2026-07-18T08:10:00Z",
+                },
+                {
+                    "client_record_id": "synthetic-probe-steps-2",
+                    "start_time": "2026-07-18T09:00:00Z",
+                    "end_time": "2026-07-18T09:10:00Z",
+                },
+            ],
+            "statistics_window": {
+                "start_time": "2026-07-18T00:00:00Z",
+                "end_time": "2026-07-19T00:00:00Z",
+            },
+        },
+        sort_keys=True,
+    )
+
+
+def _steps_batch() -> HealthBridgeBatchV1:
+    samples = (
+        Sample(
+            client_record_id="synthetic-probe-steps-1",
+            source_key=SOURCE_KEY,
+            type_code="steps",
+            start_time="2026-07-18T08:00:00Z",
+            end_time="2026-07-18T08:10:00Z",
+            value=500.0,
+            unit="count",
+        ),
+        Sample(
+            client_record_id="synthetic-probe-steps-2",
+            source_key=SOURCE_KEY,
+            type_code="steps",
+            start_time="2026-07-18T09:00:00Z",
+            end_time="2026-07-18T09:10:00Z",
+            value=300.0,
+            unit="count",
+        ),
+    )
+    return HealthBridgeBatchV1(
+        schema_id="health_bridge.batch.v1",
+        schema_version="1.0.0",
+        generated_at="2026-07-18T23:00:00Z",
+        export_window=WINDOW,
+        sources=(
+            Source(
+                source_key=SOURCE_KEY,
+                name="Synthetic Phone",
+                kind="phone",
+                bundle_id="dev.example.HealthBridgeCompanion",
+                device_model="SyntheticPhone",
+            ),
+        ),
+        health_types=(
+            HealthType(
+                type_code="steps",
+                display_name="Steps",
+                category="activity",
+                default_unit="count",
+                sensitivity="high",
+                aliases=("HKQuantityTypeIdentifierStepCount",),
+            ),
+        ),
+        samples=samples,
+        workouts=(),
+        sleep_sessions=(),
+        deleted_records=(),
+        sync=SyncContext(
+            sync_window=WINDOW,
+            cursors=(
+                SyncCursor(
+                    source_key=SOURCE_KEY,
+                    cursor_kind=OBSERVATION_KIND,
+                    cursor_value=_observation_value(),
+                ),
+            ),
+        ),
+    )
+
+
+def test_main_receiver_accepts_steps_observation_cursor(tmp_path: Path) -> None:
+    db_path = tmp_path / "probe.sqlite"
+    result = ingest_batch(db_path, _steps_batch(), "Synthetic Phone")
+
+    assert result is not None
+    with sqlite3.connect(db_path) as connection:
+        sample_count = connection.execute("select count(*) from samples").fetchone()[0]
+        total = connection.execute("select sum(value) from samples").fetchone()[0]
+
+    assert sample_count == 2
+    assert total == 800.0
+    # The observation cursor is not asserted here: main stores it as a plain sync
+    # cursor, while this branch consumes it into projection state (sync_state.py).
+    # Both accept the batch, and the samples and totals are what must match.
+
+
+def _daily_batch() -> HealthBridgeBatchV1:
+    day_sample = Sample(
+        client_record_id="synthetic-probe-daily-steps-2026-07-18",
+        source_key=SOURCE_KEY,
+        type_code="steps",
+        start_time="2026-07-18T00:00:00Z",
+        end_time="2026-07-19T00:00:00Z",
+        value=800.0,
+        unit="count",
+        metadata={
+            "aggregation": "daily_sum",
+            "aggregation_completeness": "complete",
+            "daily_activity_semantics": "healthkit_statistics_collection",
+            "healthkit_identifier": "HKQuantityTypeIdentifierStepCount",
+            "healthkit_object_kind": "quantity",
+            "healthkit_query": "HKStatisticsCollectionQuery",
+            "sample_kind": "daily_aggregate",
+            "source_resolution": "healthkit_statistics_merged_sources",
+            "calendar_day": "2026-07-18",
+            "time_zone_identifier": "UTC",
+        },
+    )
+    value = json.dumps(
+        {
+            "namespace": "11111111-2222-3333-4444-555555555555",
+            "sequence": 2,
+            "type_code": "steps",
+            "raw_intervals": [],
+            "statistics_window": {
+                "start_time": "2026-07-18T00:00:00Z",
+                "end_time": "2026-07-19T00:00:00Z",
+            },
+        },
+        sort_keys=True,
+    )
+    base = _steps_batch()
+    return base.model_copy(
+        update={
+            "samples": (day_sample,),
+            "sync": SyncContext(
+                sync_window=WINDOW,
+                cursors=(
+                    SyncCursor(
+                        source_key=SOURCE_KEY,
+                        cursor_kind=OBSERVATION_KIND,
+                        cursor_value=value,
+                    ),
+                ),
+            ),
+        }
+    )
+
+
+def test_main_receiver_accepts_daily_aggregate_observation(tmp_path: Path) -> None:
+    db_path = tmp_path / "probe-daily.sqlite"
+    ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
+
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute("select value from samples").fetchall()
+
+    assert rows == [(800.0,)]
