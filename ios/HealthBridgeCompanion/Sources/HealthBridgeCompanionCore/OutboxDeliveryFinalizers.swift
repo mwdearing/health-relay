@@ -75,7 +75,12 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
 
     private func finalize(_ record: FileOutboxFinalizationRecord) throws {
         if let checkpoint = record.cursorCheckpoint {
-            try finalizeCursor(checkpoint)
+            if record.hasQuarantinedEntries {
+                // A quarantined sibling was never accepted: move the cursor, record no proof.
+                try saveCursor(checkpoint)
+            } else {
+                try finalizeCursor(checkpoint)
+            }
         }
         let retirements = record.eligiblePendingGenerationRetirements
         if !retirements.isEmpty {

@@ -461,6 +461,9 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
     public let cursorCheckpoint: FileOutboxCursorCheckpoint?
     public let pendingGenerationRetirements: [String: Int]
     public let stepsRawAndDailyCoverage: Bool?
+    /// True when a rejected entry was quarantined out of this transaction. The cursor then
+    /// moves past the window without an upload proof, since the receiver never accepted it.
+    public let hasQuarantinedEntries: Bool
 
     public var eligiblePendingGenerationRetirements: [String: Int] {
         pendingGenerationRetirements.filter {
@@ -472,12 +475,14 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
         itemIDs: [String] = [],
         cursorCheckpoint: FileOutboxCursorCheckpoint?,
         pendingGenerationRetirements: [String: Int],
-        stepsRawAndDailyCoverage: Bool? = nil
+        stepsRawAndDailyCoverage: Bool? = nil,
+        hasQuarantinedEntries: Bool = false
     ) {
         self.itemIDs = itemIDs
         self.cursorCheckpoint = cursorCheckpoint
         self.pendingGenerationRetirements = pendingGenerationRetirements
         self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
+        self.hasQuarantinedEntries = hasQuarantinedEntries
     }
 }
 
@@ -625,6 +630,7 @@ public final class FileOutbox {
         let pendingGenerationRetirements: [String: Int]?
         let stepsRawAndDailyCoverage: Bool?
         let directAcknowledgedItemIDs: [String]?
+        let quarantinedItemIDs: [String]?
 
         init(
             version: Int,
@@ -632,7 +638,8 @@ public final class FileOutbox {
             cursorCheckpoint: FileOutboxCursorCheckpoint?,
             pendingGenerationRetirements: [String: Int]? = nil,
             stepsRawAndDailyCoverage: Bool? = nil,
-            directAcknowledgedItemIDs: [String]? = nil
+            directAcknowledgedItemIDs: [String]? = nil,
+            quarantinedItemIDs: [String]? = nil
         ) {
             self.version = version
             self.entries = entries
@@ -640,6 +647,7 @@ public final class FileOutbox {
             self.pendingGenerationRetirements = pendingGenerationRetirements
             self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
             self.directAcknowledgedItemIDs = directAcknowledgedItemIDs
+            self.quarantinedItemIDs = quarantinedItemIDs
         }
 
         var finalizationRecord: FileOutboxFinalizationRecord? {
@@ -649,7 +657,8 @@ public final class FileOutbox {
                 itemIDs: entries.map(\.id),
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: retirements,
-                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage
+                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
+                hasQuarantinedEntries: !(quarantinedItemIDs ?? []).isEmpty
             )
         }
 
@@ -664,7 +673,8 @@ public final class FileOutbox {
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: pendingGenerationRetirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-                directAcknowledgedItemIDs: directAcknowledgedItemIDs
+                directAcknowledgedItemIDs: directAcknowledgedItemIDs,
+                quarantinedItemIDs: ((quarantinedItemIDs ?? []) + [itemID]).sorted()
             )
         }
 
@@ -677,7 +687,8 @@ public final class FileOutbox {
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: pendingGenerationRetirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-                directAcknowledgedItemIDs: acknowledged.sorted()
+                directAcknowledgedItemIDs: acknowledged.sorted(),
+                quarantinedItemIDs: quarantinedItemIDs
             )
         }
     }
