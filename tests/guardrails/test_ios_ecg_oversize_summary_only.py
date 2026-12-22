@@ -13,5 +13,5 @@ def test_ecg_too_large_to_send_alone_is_sent_summary_only() -> None:
     assert (
         "HealthBridgeBatchEncoder().encodedByteCount(of: electrocardiogram)" in source
     )
-    assert "> OutboundBatchSizePolicy.defaultMaxRecordBytesPerBatch" in source
+    assert "> summaryOnlyThresholdBytes" in source
     assert "voltagesMicrovolts: nil" in source

@@ -86,7 +86,7 @@ public enum ElectrocardiogramSyncBatchFactory {
                 // too large still go out and reach the quarantine path on the receiver's 413.
                 guard voltages != nil,
                       HealthBridgeBatchEncoder().encodedByteCount(of: electrocardiogram)
-                      > OutboundBatchSizePolicy.defaultMaxRecordBytesPerBatch
+                      > summaryOnlyThresholdBytes
                 else { return electrocardiogram }
                 return HealthBridgeElectrocardiogram(
                     clientRecordID: electrocardiogram.clientRecordID,
@@ -137,8 +137,12 @@ public enum ElectrocardiogramSyncBatchFactory {
             voltagesMicrovolts: samples
         )
         return HealthBridgeBatchEncoder().encodedByteCount(of: probe)
-            > OutboundBatchSizePolicy.defaultMaxRecordBytesPerBatch
+            > summaryOnlyThresholdBytes
     }
+
+    /// The largest encoded waveform that is still sent. The receiver accepts up to
+    /// `receiverMaxBatchBytes` per batch; the margin leaves room for the envelope and cursors.
+    static let summaryOnlyThresholdBytes = OutboundBatchSizePolicy.receiverMaxBatchBytes - 500_000
 
     static func clientRecordID(for uuid: UUID) -> String {
         "hk-ecg-\(uuid.uuidString.lowercased())"

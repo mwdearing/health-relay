@@ -180,7 +180,7 @@ final class ElectrocardiogramSyncBatchFactoryTests: XCTestCase {
         let oversized = syntheticRecording(
             index: 1,
             start: try date("2026-02-01T00:00:00Z"),
-            voltageCount: 400_000
+            voltageCount: 1_200_000
         )
         let small = syntheticRecording(
             index: 2,
@@ -198,7 +198,7 @@ final class ElectrocardiogramSyncBatchFactoryTests: XCTestCase {
         let records = single.electrocardiograms
         XCTAssertEqual(records.count, 2)
         XCTAssertNil(records[0].voltagesMicrovolts)
-        XCTAssertEqual(records[0].voltageCount, 400_000)
+        XCTAssertEqual(records[0].voltageCount, 1_200_000)
         XCTAssertEqual(records[1].voltagesMicrovolts?.count, 8)
         XCTAssertEqual(
             ElectrocardiogramSyncBatchFactory.omittedWaveformCount(in: [oversized, small]),
