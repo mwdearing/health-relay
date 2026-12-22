@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from health_bridge import private_files
 from health_bridge.private_files import (
     ensure_private_directory,
     ensure_private_file,
@@ -233,3 +234,25 @@ def test_repair_optional_sidecar_replaced_at_same_path_is_repaired(
         assert sidecar.stat().st_mode & 0o777 == 0o600
     finally:
         os.close(fd)
+
+
+def test_repair_optional_sidecar_replaced_forever_raises_bounded_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "sidecar"
+    _ = target.write_bytes(b"")
+    target.chmod(0o600)
+    calls = {"n": 0}
+
+    def always_unlinked(_path: Path, *, optional_sidecar: bool) -> bool:
+        _ = optional_sidecar
+        calls["n"] += 1
+        return False
+
+    monkeypatch.setattr(
+        private_files, "_repair_private_file_mode_once", always_unlinked
+    )
+    with pytest.raises(OSError, match="kept being replaced"):
+        private_files.repair_private_file_mode(target, optional_sidecar=True)
+    max_replacements = 3
+    assert calls["n"] == max_replacements + 1
