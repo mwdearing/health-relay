@@ -332,4 +332,34 @@ final class DailyProjectionRepairTests: XCTestCase {
             fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
         ))
     }
+
+    func testSameBatchAddAndDeleteKeepsCurrentIntervalAsEvidence() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let order = try fixture.outbox.reserveDailyProjectionObservation()
+        let base = try fixture.batch([(fixture.a, 6)])
+        let sample = try XCTUnwrap(base.samples.first)
+        let raw = HealthBridgeBatchV1(
+            generatedAt: base.generatedAt, exportWindow: base.exportWindow, sources: base.sources,
+            healthTypes: base.healthTypes, samples: [sample],
+            deletedRecords: [
+                HealthBridgeDeletedRecord(
+                    recordFamily: "sample", sourceKey: sample.sourceKey,
+                    clientRecordID: sample.clientRecordID, deletedAt: sample.endTime
+                )
+            ]
+        )
+        let prepared = try fixture.outbox.prepareProjectionRawBatches(
+            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
+            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
+        )
+        XCTAssertEqual(prepared.count, 1)
+        let cursor = try XCTUnwrap(prepared[0].sync.cursors.first {
+            $0.cursorKind.hasPrefix("daily_projection_observation:")
+        })
+        let observation = try JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))
+        XCTAssertEqual(observation.rawIntervals.map(\.clientRecordID), [sample.clientRecordID])
+        XCTAssertEqual(observation.rawIntervals.first?.startTime, sample.startTime)
+        XCTAssertEqual(observation.rawIntervals.first?.endTime, sample.endTime)
+    }
 }

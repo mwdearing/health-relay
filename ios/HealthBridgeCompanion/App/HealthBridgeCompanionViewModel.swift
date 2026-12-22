@@ -4698,13 +4698,18 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 changes: changes,
                 generatedAt: now
             )
-            let batch = try outbox.prepareProjectionRawBatches(
+            let preparedBatches = try outbox.prepareProjectionRawBatches(
                 [rawBatch], order: observationOrder, receiverBindingID: receiverBindingID,
                 typeCode: "steps",
                 fallbackStart: healthHistoryDepthStore.historyDepth.lowerBoundDate(now: now)
                     ?? queryPlan.queryStart ?? changes.windowStart,
                 end: now, calendar: .current
-            )[0]
+            )
+            // One input batch yields exactly one prepared batch; anything else would drop samples silently.
+            guard preparedBatches.count == 1 else {
+                throw CompanionPrivateStorageError.outboxUnavailable
+            }
+            let batch = preparedBatches[0]
             let uploadedRecords = !batch.samples.isEmpty
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
