@@ -88,9 +88,11 @@ def test_identical_unordered_replay_preserves_the_order_fence(
     assert [value for value, _ in _points(db)] == [6.0]
 
 
-def test_stale_delete_is_rejected_before_record_or_validity_mutation(
+def test_stale_delete_removes_raw_and_keeps_newer_total(
     tmp_path: Path,
 ) -> None:
+    # A stale delete is still a real deletion: the raw sample goes, and the newer stored
+    # total keeps its value (marked unknown; see test_stale_delete_applies_raw.py).
     db = tmp_path / "safety.sqlite"
     root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=5))
     root.ingest_root_batch(
@@ -100,7 +102,7 @@ def test_stale_delete_is_rejected_before_record_or_validity_mutation(
         db, root.root_batch(deleted=(root.raw_deletion(),), sequence=4)
     )
     assert root.current_total(db) == 6.0
-    assert sorted(value for value, _ in _points(db)) == [2.0, 6.0]
+    assert sorted(value for value, _ in _points(db)) == [6.0]
 
 
 def test_unseen_older_raw_history_is_retained_without_invalidating_newer_statistics(

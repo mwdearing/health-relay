@@ -590,6 +590,19 @@ def _delete(
         if not _admit(old, observation, comparable):
             if observation is None or not comparable:
                 _fence(connection, (owner, code, fingerprint), observation, ())
+            elif old is not None and old.sequence is not None and not _seen(
+                connection, owner, fingerprint
+            ):
+                # A stale delete keeps the stored value but marks the overlapping daily
+                # records uncertain. Only the record state it was evaluated against is
+                # marked, so a later observation replaces it and a replay does nothing.
+                _ = connection.execute(
+                    """update daily_projection_records set status='unknown'
+                    where source_id=? and type_code=? and kind='daily'
+                      and sequence=? and start_time<? and end_time>?""",
+                    (owner, code, old.sequence, old.end_time, old.start_time),
+                )
+                _remember(connection, owner, fingerprint)
             continue
         bounds = tuple(
             (row.start_time, row.end_time)
@@ -620,9 +633,9 @@ def _delete(
         )
         admitted = True
     _remember(connection, owner, fingerprint)
-    # A deletion without an observation cannot be ordered against the projection, so the
-    # raw deletion still applies. Stale observation-bearing deletions are refused.
-    return admitted or not codes or not scoped
+    # The raw deletion always applies. Ordering only decides whether the projection changes.
+    _ = admitted
+    return True
 
 
 def prepare_batch(
