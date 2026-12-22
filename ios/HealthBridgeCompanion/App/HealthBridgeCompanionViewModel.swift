@@ -166,6 +166,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
 
             viewModel.isSyncing = true
             viewModel.firstManualDeliveryFailure = nil
+            viewModel.manualRunOwnsFailures = true
             viewModel.statusIsError = false
             viewModel.statusMessage = "Starting sync for allowed Apple Health data."
             defer {
@@ -223,6 +224,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 pendingOutboxCount: viewModel.pendingOutboxCount,
                 firstDeliveryFailure: viewModel.firstManualDeliveryFailure
             )
+            viewModel.manualRunOwnsFailures = false
             viewModel.statusIsError = completion.isError
             viewModel.statusMessage = completion.message
             if !completion.isError {
@@ -540,9 +542,13 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     /// First server rejection seen by the current Sync Now run, so the run can end in an error
     /// instead of reporting success while every upload was refused.
     private var firstManualDeliveryFailure: String?
+    /// True only while a Sync Now run is collecting failures. Background uploads that finish
+    /// during a manual run must not end it with an error it did not cause.
+    private var manualRunOwnsFailures = false
 
     private func noteManualDeliveryFailure(_ description: String?) {
-        guard firstManualDeliveryFailure == nil,
+        guard manualRunOwnsFailures,
+              firstManualDeliveryFailure == nil,
               let description,
               CompanionSyncNowCompletion.isServerRejection(description) else { return }
         firstManualDeliveryFailure = description
