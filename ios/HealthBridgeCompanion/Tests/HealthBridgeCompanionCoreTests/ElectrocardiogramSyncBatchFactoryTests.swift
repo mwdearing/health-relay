@@ -174,7 +174,7 @@ final class ElectrocardiogramSyncBatchFactoryTests: XCTestCase {
         XCTAssertEqual(batches.last?.sync.cursors, single.sync.cursors)
     }
 
-    func testSingleRecordingOverTheByteBudgetIsSentAloneWithItsVoltages() throws {
+    func testOverBudgetRecordIsSentSummaryOnlyThroughTheFactory() throws {
         let windowStart = try date("2020-01-01T00:00:00Z")
         let windowEnd = try date("2026-06-10T08:00:00Z")
         let oversized = syntheticRecording(
@@ -193,18 +193,17 @@ final class ElectrocardiogramSyncBatchFactoryTests: XCTestCase {
             windowEnd: windowEnd
         )
 
-        let batches = ElectrocardiogramSyncBatchFactory.boundedBatches(from: single)
-
-        // The oversized recording is never trimmed; it travels alone so a receiver 413
-        // is visible to the quarantine path instead of silently losing the voltage series.
-        let records = batches.flatMap(\.electrocardiograms)
-        XCTAssertEqual(records.map(\.clientRecordID), single.electrocardiograms.map(\.clientRecordID))
-        XCTAssertEqual(records[0].voltagesMicrovolts?.count, 400_000)
+        // A recording too large to send alone is sent summary-only, so the reading arrives and
+        // the waveform is counted as left out. The small recording keeps its voltages.
+        let records = single.electrocardiograms
+        XCTAssertEqual(records.count, 2)
+        XCTAssertNil(records[0].voltagesMicrovolts)
+        XCTAssertEqual(records[0].voltageCount, 400_000)
         XCTAssertEqual(records[1].voltagesMicrovolts?.count, 8)
-        XCTAssertEqual(batches.count, 2)
-        XCTAssertEqual(batches[0].electrocardiograms.count, 1)
-        XCTAssertEqual(batches.dropLast().map(\.sync.cursors), [[]])
-        XCTAssertEqual(batches.last?.sync.cursors, single.sync.cursors)
+        XCTAssertEqual(
+            ElectrocardiogramSyncBatchFactory.omittedWaveformCount(in: [oversized, small]),
+            1
+        )
     }
 
     func testBatchThatAlreadyFitsIsReturnedUnchanged() throws {
