@@ -84,6 +84,21 @@ public enum ElectrocardiogramSyncBatchFactory {
             }
     }
 
+    /// Recordings whose waveform is sent summary-only because one series has a gap or a
+    /// non-finite voltage. Counted on the phone so the omission is visible, not silent.
+    public static func omittedWaveformCount(
+        in recordings: [HealthKitElectrocardiogramSummary]
+    ) -> Int {
+        recordings
+            .filter { $0.start < $0.end }
+            .filter { recording in
+                recording.voltagesMicrovolts.contains { series in
+                    series.count != recording.voltageCount || !series.allSatisfy(\.isFinite)
+                }
+            }
+            .count
+    }
+
     static func clientRecordID(for uuid: UUID) -> String {
         "hk-ecg-\(uuid.uuidString.lowercased())"
     }
