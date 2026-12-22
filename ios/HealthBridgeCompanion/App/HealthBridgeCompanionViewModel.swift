@@ -7048,7 +7048,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         guard !taskUIPublicationIsSuppressed else { return }
         do {
             pendingOutboxCount = try outbox?.pendingItems().count ?? 0
-            quarantinedUploadCount = (try? outbox?.quarantinedItems().count) ?? 0
+            quarantinedUploadCount = try outbox?.quarantinedItems().count ?? 0
         } catch {
             outbox = nil
             privateStorageAdmissionReady = false
