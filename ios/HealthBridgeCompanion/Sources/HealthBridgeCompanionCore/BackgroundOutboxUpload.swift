@@ -780,3 +780,17 @@ public enum BackgroundUploadRetryDeadline {
         return nil
     }
 }
+
+/// The receiver binding a background quarantine needs before it may move an item aside.
+/// Without one, the cursor checkpoint cannot be applied, so the quarantine is refused and the
+/// item stays queued.
+public enum BackgroundQuarantineBinding {
+    public enum Failure: Error, Equatable {
+        case receiverBindingMissing
+    }
+
+    public static func require(_ receiverBindingID: String?) throws -> String {
+        guard let receiverBindingID else { throw Failure.receiverBindingMissing }
+        return receiverBindingID
+    }
+}

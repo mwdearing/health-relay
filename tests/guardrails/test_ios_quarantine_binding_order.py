@@ -21,14 +21,12 @@ def _closure() -> str:
 
 def test_binding_is_checked_before_quarantine() -> None:
     closure = _closure()
-    guard_at = closure.index(
-        "guard let bindingID = settingsStore.receiverBindingID else {"
-    )
+    guard_at = closure.index("BackgroundQuarantineBinding.require(")
     quarantine_at = closure.index("outbox.quarantineItemReturningCheckpoint(")
     assert guard_at < quarantine_at
 
 
 def test_missing_binding_throws_instead_of_dropping_the_checkpoint() -> None:
     closure = _closure()
-    assert "throw BackgroundQuarantineError.receiverBindingMissing" in closure
+    assert "BackgroundQuarantineBinding.require(" in closure
     assert "if let outcome, let bindingID" not in closure
