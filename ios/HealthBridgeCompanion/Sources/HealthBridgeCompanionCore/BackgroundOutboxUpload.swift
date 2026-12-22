@@ -357,8 +357,15 @@ public enum DirectUploadFinalizer {
                errorCode: completion.responseErrorCode
            ),
            let quarantine {
-            try quarantine(descriptor.itemID, rejection, statusCode)
-            return .quarantined
+            do {
+                try quarantine(descriptor.itemID, rejection, statusCode)
+                return .quarantined
+            } catch BackgroundQuarantineBinding.Failure.receiverBindingMissing {
+                // Nothing was moved. Report the item as retained, not as an error: the caller
+                // then completes the barrier and the system handler, and the item is retried
+                // on a later launch. A thrown error here would skip that completion and stall.
+                return .retained
+            }
         }
 
         guard !completion.hadTransportError,
