@@ -1308,8 +1308,8 @@ public final class FileOutbox {
             byteCount: (attributes[.size] as? NSNumber)?.intValue ?? 0
         )
 
-        // The cursor is not advanced past a quarantined item, so the next sync rebuilds the
-        // same rejected bytes. Keep one copy of identical payloads instead of one per sync.
+        // The cursor advances past a quarantined window with its checkpoint, so the next sync
+        // does not rebuild the same rejected bytes. Keep one copy of identical payloads.
         // A failed read is never a match: only two successful reads of equal bytes count.
         let itemData = try Data(contentsOf: item.fileURL)
         let duplicate = try quarantinedItems().first { existing in
