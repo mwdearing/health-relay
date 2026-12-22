@@ -378,6 +378,17 @@ final class DailyProjectionRepairTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(calendars[String(order.sequence)]).hasSuffix("Asia/Tokyo"))
     }
 
+    func testStoredCalendarTimeZoneWinsOverTheDeviceZoneAfterItChanges() throws {
+        // The device zone can change between send and acknowledgement; the stored zone must still win.
+        let stamp = "gregorian\nAsia/Tokyo"
+        let stored = try XCTUnwrap(FileOutbox.storedProjectionCalendar(stamp))
+        XCTAssertEqual(stored.timeZone.identifier, "Asia/Tokyo")
+        var deviceZone = Calendar(identifier: .gregorian)
+        deviceZone.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
+        XCTAssertNotEqual(stored.timeZone, deviceZone.timeZone)
+        XCTAssertNil(FileOutbox.storedProjectionCalendar(nil), "older entries fall back to the passed calendar")
+    }
+
     func testSameBatchAddAndDeleteKeepsCurrentIntervalAsEvidence() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

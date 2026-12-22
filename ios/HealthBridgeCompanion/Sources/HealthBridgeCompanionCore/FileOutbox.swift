@@ -1156,7 +1156,7 @@ public final class FileOutbox {
     }
 
     /// Rebuilds the calendar stored with a statistics window. Nil for entries written before the calendar was stored.
-    private static func storedProjectionCalendar(_ stamp: String?) -> Calendar? {
+    static func storedProjectionCalendar(_ stamp: String?) -> Calendar? {
         guard let stamp else { return nil }
         let parts = stamp.split(separator: "\n", maxSplits: 1).map(String.init)
         guard parts.count == 2, let zone = TimeZone(identifier: parts[1]) else { return nil }
@@ -1165,7 +1165,10 @@ public final class FileOutbox {
         return calendar
     }
 
-    private func acknowledgeProjectionPayload(itemID: String, receiverBindingID: String) throws {
+    /// `fallbackCalendar` is used only for entries written before the calendar was stored.
+    func acknowledgeProjectionPayload(
+        itemID: String, receiverBindingID: String, fallbackCalendar: Calendar = .current
+    ) throws {
         let url = finalPayloadURL(for: itemID)
         guard fileManager.fileExists(atPath: url.path) else { return }
         let bytes = try Data(contentsOf: url)
@@ -1184,7 +1187,7 @@ public final class FileOutbox {
                   let end = HealthBridgeUTCFormatter.date(from: window.endTime) else { continue }
             let samples = completedProjectionSamples(
                 batch, sourceKey: cursor.sourceKey, typeCode: observation.typeCode,
-                start: start, end: end, calendar: Self.storedProjectionCalendar(manifest.projectionCalendars?[String(observation.sequence)]) ?? .current
+                start: start, end: end, calendar: Self.storedProjectionCalendar(manifest.projectionCalendars?[String(observation.sequence)]) ?? fallbackCalendar
             )
             let key = receiverBindingID + "\n" + cursor.sourceKey + "\n" + observation.typeCode
             repairs[key] = subtractProjectionCoverage(repairs[key] ?? [], samples: samples, sequence: observation.sequence)
