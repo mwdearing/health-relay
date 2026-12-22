@@ -1,0 +1,18 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+VIEW_MODEL = ROOT / "ios/HealthBridgeCompanion/App/HealthBridgeCompanionViewModel.swift"
+
+
+def test_cancelled_background_flush_does_not_overwrite_the_status_line() -> None:
+    source = VIEW_MODEL.read_text(encoding="utf-8")
+    start = source.index("private func flushPendingOutbox(")
+    end = source.index("guard !hasPendingPairing", start)
+    guard = source[start:end]
+
+    assert "guard !Task.isCancelled else {" in guard
+    cancel_block = guard[guard.index("guard !Task.isCancelled else {") :]
+    assert "if stopOnServerRejection {" in cancel_block
+    assert cancel_block.index("if stopOnServerRejection {") < cancel_block.index(
+        "markManualSyncPausedByIOS()"
+    )
