@@ -113,8 +113,31 @@ public enum ElectrocardiogramSyncBatchFactory {
             .filter { recording in
                 guard let samples = recording.voltagesMicrovolts else { return false }
                 return samples.count != recording.voltageCount || !samples.allSatisfy(\.isFinite)
+                    || isOversizedWaveform(recording)
             }
             .count
+    }
+
+    /// A complete waveform too large to send even alone, which the batch sends summary-only.
+    /// The probe uses the real record ID and empty timestamps and source, so its size is a close
+    /// estimate of the uploaded record, off by a few dozen bytes at the budget boundary.
+    static func isOversizedWaveform(_ recording: HealthKitElectrocardiogramSummary) -> Bool {
+        guard let samples = recording.voltagesMicrovolts,
+              samples.count == recording.voltageCount,
+              samples.allSatisfy(\.isFinite)
+        else { return false }
+        let probe = HealthBridgeElectrocardiogram(
+            clientRecordID: clientRecordID(for: recording.uuid),
+            sourceKey: "",
+            startTime: "",
+            endTime: "",
+            classification: .notSet,
+            symptomsStatus: .notSet,
+            voltageCount: max(0, recording.voltageCount),
+            voltagesMicrovolts: samples
+        )
+        return HealthBridgeBatchEncoder().encodedByteCount(of: probe)
+            > OutboundBatchSizePolicy.defaultMaxRecordBytesPerBatch
     }
 
     static func clientRecordID(for uuid: UUID) -> String {
