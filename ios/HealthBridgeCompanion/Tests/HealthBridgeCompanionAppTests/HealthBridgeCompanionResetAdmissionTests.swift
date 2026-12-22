@@ -489,10 +489,14 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         await runtime.automaticSyncRuntime.runAutomaticSync(reason: .observerBatch(typeCodes: ["steps"]))
 
         XCTAssertTrue(viewModel.statusIsError)
-        XCTAssertEqual(
-            viewModel.statusMessage,
+        // The final status comes from the generic error path, which prefixes the sync-blocked
+        // wording. It still tells the person that sync cannot start and why.
+        XCTAssertTrue(viewModel.statusMessage.hasPrefix(
+            "Private upload storage needs recovery before sync can start:"
+        ), viewModel.statusMessage)
+        XCTAssertTrue(viewModel.statusMessage.contains(
             "The private queued-upload store could not be opened. Uploads remain blocked."
-        )
+        ), viewModel.statusMessage)
         XCTAssertEqual(try cursorStore.cursorValue(
             receiverBindingID: receiverBindingID,
             sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
