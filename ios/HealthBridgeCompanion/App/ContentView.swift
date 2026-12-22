@@ -798,6 +798,12 @@ private struct ReceiverSettingsView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
+            if viewModel.omittedWaveformCount > 0 {
+                Text("\(viewModel.omittedWaveformCount) ECG recording(s) were sent without their waveform because a sample was missing or invalid.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if viewModel.pendingOutboxCount > 0
                 || viewModel.hasPendingSleepTransition
                 || viewModel.hasPendingOutboxDeletion
