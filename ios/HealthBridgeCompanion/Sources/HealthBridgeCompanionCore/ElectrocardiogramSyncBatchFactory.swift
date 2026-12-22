@@ -92,9 +92,8 @@ public enum ElectrocardiogramSyncBatchFactory {
         recordings
             .filter { $0.start < $0.end }
             .filter { recording in
-                recording.voltagesMicrovolts.contains { series in
-                    series.count != recording.voltageCount || !series.allSatisfy(\.isFinite)
-                }
+                guard let samples = recording.voltagesMicrovolts else { return false }
+                return samples.count != recording.voltageCount || !samples.allSatisfy(\.isFinite)
             }
             .count
     }
