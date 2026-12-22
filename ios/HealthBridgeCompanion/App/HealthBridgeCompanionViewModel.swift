@@ -4896,8 +4896,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "No readable daily activity aggregate types are available. Nothing sent."
                 return .failed
             }
-            let hasValues = !aggregateBatch.samples.isEmpty
-            if !hasValues, executionMode == .automatic { backgroundAutomaticSyncUnknownStatistics = true }
+            guard !aggregateBatch.samples.isEmpty else {
+                statusIsError = false
+                statusMessage = "HealthKit returned no daily activity totals for the selected sync window. Nothing sent."
+                return .noPayload
+            }
             try outbox.noteProjectionStatisticsWindow(
                 batch: aggregateBatch, order: observationOrder, receiverBindingID: receiverBindingID,
                 typeCodes: typeCodes, start: start, end: end, calendar: calendar
@@ -4923,7 +4926,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusMessage = "Uploading \(batch.samples.count) daily activity total(s) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
             let data = try encoder.encode(batch)
-            let cursor = shouldPersistSharedProgress && hasValues
+            let cursor = shouldPersistSharedProgress
                 ? batch.sync.cursors.first(where: {
                     $0.sourceKey == sourceKey
                         && $0.cursorKind == DailyActivityAggregateSyncPolicy.cursorKind
@@ -4959,7 +4962,6 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 queuedDescription: "Queued \(batch.samples.count) daily activity total(s) behind earlier pending upload(s)",
                 outboxNotice: outboxNotice
             )
-            if !hasValues { return .noPayload }
             return deliveryResult.directUpload == nil
                 ? .queued(hasRecords: true)
                 : .accepted(hasRecords: true)
