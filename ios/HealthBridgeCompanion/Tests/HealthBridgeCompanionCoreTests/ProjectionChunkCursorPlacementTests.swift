@@ -47,6 +47,24 @@ final class ProjectionChunkCursorPlacementTests: XCTestCase {
         })
     }
 
+    func testEmptyFinalChunkStillCarriesOrdinaryCursor() throws {
+        let chunk = try XCTUnwrap(try sampleBatches(count: 2, maxPerBatch: 10).first)
+        let empty = HealthBridgeBatchV1(
+            schemaID: chunk.schemaID, schemaVersion: chunk.schemaVersion,
+            generatedAt: chunk.generatedAt, exportWindow: chunk.exportWindow,
+            sources: chunk.sources, healthTypes: chunk.healthTypes, samples: [],
+            workouts: chunk.workouts, sleepSessions: chunk.sleepSessions, deletedRecords: [],
+            sync: HealthBridgeSyncContext(syncWindow: chunk.sync.syncWindow, cursors: [])
+        )
+        let appended = try observation().appending(to: empty, carriesOrdinaryCursors: true)
+
+        XCTAssertTrue(appended.samples.isEmpty)
+        XCTAssertTrue(appended.sync.cursors.contains { $0.cursorKind == ordinaryKind })
+        XCTAssertTrue(appended.sync.cursors.contains {
+            $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix)
+        })
+    }
+
     func testSeveralChunksCarryOrdinaryCursorOnlyOnTheLastChunk() throws {
         let batches = try sampleBatches(count: 5, maxPerBatch: 2)
         XCTAssertEqual(batches.count, 3)
