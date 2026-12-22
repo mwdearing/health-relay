@@ -4705,23 +4705,28 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 changes: changes,
                 generatedAt: now
             )
+            // Split first, then attach an observation to each chunk. The observation's raw
+            // intervals must match the records in the chunk that carries it; the receiver
+            // rejects a chunk whose observation names records sent in another chunk.
+            let chunks = StepCountSyncBatchFactory.boundedAnchoredStepBatches(from: rawBatch)
             #if HEALTH_BRIDGE_MAILBOX_QA
             // QA builds keep main's behaviour: pre-projection batches, no observation cursor.
-            let batch = rawBatch
+            let preparedBatches = chunks
             #else
             let preparedBatches = try outbox.prepareProjectionRawBatches(
-                [rawBatch], order: observationOrder, receiverBindingID: receiverBindingID,
+                chunks, order: observationOrder, receiverBindingID: receiverBindingID,
                 typeCode: "steps",
                 fallbackStart: healthHistoryDepthStore.historyDepth.lowerBoundDate(now: now)
                     ?? queryPlan.queryStart ?? changes.windowStart,
                 end: now, calendar: .current
             )
-            // One input batch yields exactly one prepared batch; anything else would drop samples silently.
-            guard preparedBatches.count == 1 else {
+            #endif
+            // One prepared batch per chunk; anything else would drop samples silently.
+            guard preparedBatches.count == chunks.count else {
                 throw CompanionPrivateStorageError.outboxUnavailable
             }
-            let batch = preparedBatches[0]
-            #endif
+            // Counts and the upload description come from the whole raw batch, not one chunk.
+            let batch = rawBatch
             let uploadedRecords = !batch.samples.isEmpty
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
@@ -4740,9 +4745,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 : "\(batch.samples.count) step add/update(s), \(changes.deletedStepSamples.count) step deletion(s)"
             statusMessage = "Uploading \(uploadDescription) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
-            let payloads = try StepCountSyncBatchFactory
-                .boundedAnchoredStepBatches(from: batch)
-                .map { try encoder.encode($0) }
+            let payloads = try preparedBatches.map { try encoder.encode($0) }
             let shouldPersistAnchorCursor = shouldPersistSharedProgress
                 && CoreLaneSyncCursorPolicy.shouldPersistCursor(
                     uploadedRecords: uploadedRecords,
