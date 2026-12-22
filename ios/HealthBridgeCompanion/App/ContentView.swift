@@ -648,7 +648,7 @@ private struct ReceiverSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your server permanently rejected these uploads, so sending them again would fail. This deletes them from this iPhone. Apple Health data itself is not deleted, and the next sync rebuilds what is missing.")
+            Text("Your server permanently rejected these uploads, so sending them again would fail. This deletes them from this iPhone. Apple Health data itself is not deleted, but these rejected records are not resent or rebuilt automatically.")
         }
         .confirmationDialog("Reset private sync state?", isPresented: $showClearQueuedUploadsConfirmation, titleVisibility: .visible) {
             Button("Reset Private Sync State", role: .destructive) {
