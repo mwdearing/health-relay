@@ -82,7 +82,29 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
                 try finalizeCursor(checkpoint)
             }
         }
-        let retirements = record.eligiblePendingGenerationRetirements
+        var retirements = record.eligiblePendingGenerationRetirements
+        if let receiverIdentity = record.receiverIdentity {
+            if record.hasQuarantinedEntries {
+                // Never apply a retirement because of a rejected window. Park it on the lane,
+                // to apply when a later window on this receiver finishes clean.
+                try outbox.deferRetirements(retirements, receiverIdentity: receiverIdentity)
+                retirements = [:]
+            } else {
+                // A clean finish applies what earlier rejected windows parked. Steps stays
+                // gated exactly as the record's own retirements are.
+                let parked = try outbox.deferredRetirements(receiverIdentity: receiverIdentity)
+                let applicable = parked.filter {
+                    $0.key != "steps" || record.stepsRawAndDailyCoverage == true
+                }
+                retirements.merge(applicable) { current, parkedCount in
+                    max(current, parkedCount)
+                }
+                if !applicable.isEmpty {
+                    let remainder = parked.filter { applicable[$0.key] == nil }
+                    try outbox.setDeferredRetirements(remainder, receiverIdentity: receiverIdentity)
+                }
+            }
+        }
         if !retirements.isEmpty {
             guard let pendingGenerationStore else {
                 throw FileOutboxCursorCheckpointError.pendingCommit

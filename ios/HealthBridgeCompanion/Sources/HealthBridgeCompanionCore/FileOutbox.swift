@@ -464,6 +464,7 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
     /// True when a rejected entry was quarantined out of this transaction. The cursor then
     /// moves past the window without an upload proof, since the receiver never accepted it.
     public let hasQuarantinedEntries: Bool
+    public let receiverIdentity: String?
 
     public var eligiblePendingGenerationRetirements: [String: Int] {
         pendingGenerationRetirements.filter {
@@ -476,13 +477,15 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
         cursorCheckpoint: FileOutboxCursorCheckpoint?,
         pendingGenerationRetirements: [String: Int],
         stepsRawAndDailyCoverage: Bool? = nil,
-        hasQuarantinedEntries: Bool = false
+        hasQuarantinedEntries: Bool = false,
+        receiverIdentity: String? = nil
     ) {
         self.itemIDs = itemIDs
         self.cursorCheckpoint = cursorCheckpoint
         self.pendingGenerationRetirements = pendingGenerationRetirements
         self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
         self.hasQuarantinedEntries = hasQuarantinedEntries
+        self.receiverIdentity = receiverIdentity
     }
 }
 
@@ -658,7 +661,8 @@ public final class FileOutbox {
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: retirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-                hasQuarantinedEntries: !(quarantinedItemIDs ?? []).isEmpty
+                hasQuarantinedEntries: !(quarantinedItemIDs ?? []).isEmpty,
+                receiverIdentity: entries.first?.receiverIdentity
             )
         }
 
@@ -691,6 +695,14 @@ public final class FileOutbox {
                 quarantinedItemIDs: quarantinedItemIDs
             )
         }
+    }
+
+    private struct DeferredRetirementJournal: Codable, Equatable {
+        static let currentVersion = 1
+
+        let version: Int
+        /// receiverIdentity -> lane -> retirement count
+        let lanes: [String: [String: Int]]
     }
 
     private struct EnqueueTransactionJournal: Codable, Equatable {
@@ -1325,6 +1337,14 @@ public final class FileOutbox {
             if transaction.entries.count > 1 {
                 transactions[index] = transaction.removingEntry(id: id)
             } else {
+                // The window is dropped with a rejected entry. Park its retirements on the lane
+                // before the transaction goes, so they are not lost and never applied here.
+                if let receiverIdentity = transaction.entries.first?.receiverIdentity {
+                    try deferRetirements(
+                        transaction.pendingGenerationRetirements ?? [:],
+                        receiverIdentity: receiverIdentity
+                    )
+                }
                 droppedCheckpoint = transaction.cursorCheckpoint
                 transactions.remove(at: index)
             }
@@ -2066,6 +2086,77 @@ public final class FileOutbox {
 
     private var enqueueTransactionURL: URL {
         directory.appendingPathComponent(Self.enqueueTransactionFilename)
+    }
+
+    // MARK: Retirements deferred by quarantined windows
+
+    private static let deferredRetirementFilename = "deferred-retirements.json"
+
+    private var deferredRetirementURL: URL {
+        directory.appendingPathComponent(Self.deferredRetirementFilename)
+    }
+
+    /// Peeks the retirements parked for a receiver's lanes. They are applied only when a
+    /// later window on that receiver finishes with nothing quarantined.
+    func deferredRetirements(receiverIdentity: String) throws -> [String: Int] {
+        try loadDeferredRetirements()[receiverIdentity] ?? [:]
+    }
+
+    /// Parks retirements from a window that had a rejected entry. Keeps the larger count
+    /// per lane, so a repeated save after a crash is idempotent.
+    func deferRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        guard !retirements.isEmpty else { return }
+        var lanes = try loadDeferredRetirements()
+        var lane = lanes[receiverIdentity] ?? [:]
+        for (laneKey, count) in retirements {
+            lane[laneKey] = max(lane[laneKey] ?? 0, count)
+        }
+        lanes[receiverIdentity] = lane
+        try persistDeferredRetirements(lanes)
+    }
+
+    /// Replaces a receiver's parked retirements with what is still unapplied.
+    /// An empty map removes the receiver's entry.
+    func setDeferredRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        var lanes = try loadDeferredRetirements()
+        if retirements.isEmpty {
+            guard lanes.removeValue(forKey: receiverIdentity) != nil else { return }
+        } else {
+            lanes[receiverIdentity] = retirements
+        }
+        try persistDeferredRetirements(lanes)
+    }
+
+    /// Drops every parked retirement for a receiver on a full lane reset.
+    func clearDeferredRetirements(receiverIdentity: String) throws {
+        try setDeferredRetirements([:], receiverIdentity: receiverIdentity)
+    }
+
+    private func loadDeferredRetirements() throws -> [String: [String: Int]] {
+        guard fileManager.fileExists(atPath: deferredRetirementURL.path) else { return [:] }
+        let journal = try JSONDecoder().decode(
+            DeferredRetirementJournal.self,
+            from: Data(contentsOf: deferredRetirementURL)
+        )
+        guard journal.version == DeferredRetirementJournal.currentVersion else {
+            throw SequenceError.invalidManifest
+        }
+        return journal.lanes
+    }
+
+    private func persistDeferredRetirements(_ lanes: [String: [String: Int]]) throws {
+        guard !lanes.isEmpty else {
+            try removeIfExists(deferredRetirementURL)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let journal = DeferredRetirementJournal(
+            version: DeferredRetirementJournal.currentVersion,
+            lanes: lanes
+        )
+        try encoder.encode(journal).write(to: deferredRetirementURL, options: [.atomic])
+        try Self.applySensitiveFileAttributes(to: deferredRetirementURL, fileManager: fileManager)
     }
 
     private var mailboxEnvelopeIntentURL: URL {
@@ -2874,6 +2965,8 @@ public final class FileSleepSyncManifestStore: SleepSyncManifestStoring {
         if fileManager.fileExists(atPath: pendingTransitionFileURL.path) {
             try fileManager.removeItem(at: pendingTransitionFileURL)
         }
+        // A full lane reset drops retirements parked by rejected windows as well.
+        try removeIfExists(deferredRetirementURL)
     }
 
     private static func applySensitiveFileAttributes(
