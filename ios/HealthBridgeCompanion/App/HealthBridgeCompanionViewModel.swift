@@ -4662,7 +4662,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     cursorKind: AnchoredStepSyncPolicy.bootstrapStartCursorKind
                 )
             }
-            guard let outbox else { throw CompanionPrivateStorageError.outboxUnavailable }
+            guard let outbox else {
+                refreshPendingOutboxCount()
+                statusIsError = true
+                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+                return .failed
+            }
             #if !HEALTH_BRIDGE_MAILBOX_QA
             let observationOrder = try outbox.reserveDailyProjectionObservation()
             #endif
@@ -4882,7 +4887,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 alignToStartOfDay: true,
                 calendar: calendar
             )
-            guard let outbox else { throw CompanionPrivateStorageError.outboxUnavailable }
+            guard let outbox else {
+                refreshPendingOutboxCount()
+                statusIsError = true
+                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+                return .failed
+            }
             let repairStart = try outbox.projectionRepairStart(
                 receiverBindingID: receiverBindingID, sourceKey: sourceKey, typeCodes: typeCodes
             )
