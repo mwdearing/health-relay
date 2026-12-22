@@ -1160,7 +1160,12 @@ public final class FileOutbox {
         guard let stamp else { return nil }
         let parts = stamp.split(separator: "\n", maxSplits: 1).map(String.init)
         guard parts.count == 2, let zone = TimeZone(identifier: parts[1]) else { return nil }
-        var calendar = Calendar(identifier: parts[0] == "gregorian" ? .gregorian : Calendar.current.identifier)
+        let known: [Calendar.Identifier] = [
+            .gregorian, .buddhist, .chinese, .coptic, .hebrew, .indian, .islamic,
+            .islamicCivil, .japanese, .persian, .republicOfChina,
+        ]
+        let identifier = known.first { String(describing: $0) == parts[0] } ?? .gregorian
+        var calendar = Calendar(identifier: identifier)
         calendar.timeZone = zone
         return calendar
     }
@@ -1179,7 +1184,9 @@ public final class FileOutbox {
         var history = manifest.projectionHistory ?? [:]
         var completed = manifest.projectionCompleted ?? [:]
         for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
-            let observation = try JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))
+            // An undecodable observation must not mark anything delivered or block the
+            // queue: skip it, so its coverage stays open for a later repair.
+            guard let observation = try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)) else { continue }
             guard observation.namespace == manifest.observationNamespace,
                   observation.sequence > 0, observation.sequence < manifest.nextSequence,
                   let window = observation.statisticsWindow,
