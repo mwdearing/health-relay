@@ -100,3 +100,10 @@ final class DeferredRetirementTests: XCTestCase {
         XCTAssertEqual(try outbox.pendingItems().map(\.id), later.map(\.id))
     }
 }
+
+private func temporaryDirectory() -> URL {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
