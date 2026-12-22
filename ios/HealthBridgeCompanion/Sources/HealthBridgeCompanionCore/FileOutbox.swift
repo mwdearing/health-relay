@@ -285,6 +285,85 @@ public struct FileOutboxItem: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A receiver response that resending the same bytes can never turn into a success.
+///
+/// 401, other 403s, 409, 429 and 5xx stay retryable. A permanent rejection of the FIFO head
+/// would otherwise block every later upload, so the outbox moves that item aside
+/// (`FileOutbox.quarantineItem`) and keeps delivering.
+public enum PermanentUploadRejection: String, Codable, Equatable, Sendable {
+    /// 413: the body is over the receiver's batch limit.
+    case payloadTooLarge = "payload_too_large"
+    /// 400 `invalid_json` / `invalid_batch`, or 422 (schema validation failed).
+    case invalidPayload = "invalid_payload"
+    /// Kept so quarantine records written by earlier builds still decode; `classify` no
+    /// longer produces it.
+    case sourcePrincipalMismatch = "source_principal_mismatch"
+
+    public static func classify(statusCode: Int, errorCode: String?) -> PermanentUploadRejection? {
+        switch statusCode {
+        case 413:
+            return .payloadTooLarge
+        case 422:
+            return .invalidPayload
+        case 400 where errorCode == "invalid_json" || errorCode == "invalid_batch":
+            return .invalidPayload
+        // 403 `source_principal_mismatch` is deliberately not classified: it can come from
+        // a wrong or stale connection, and the same bytes would be accepted once the
+        // connection is fixed, so the item stays queued (retained) instead of moved aside.
+        default:
+            return nil
+        }
+    }
+
+    /// The `error` string of a receiver JSON error body, if there is one.
+    public static func errorCode(fromResponseBody body: Data?) -> String? {
+        guard let body,
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return nil
+        }
+        return object["error"] as? String
+    }
+
+    /// Short, value-free description for the status card and activity log.
+    public var userDescription: String {
+        switch self {
+        case .payloadTooLarge:
+            return "the server said the upload was too large"
+        case .invalidPayload:
+            return "the server said the upload was not valid"
+        case .sourcePrincipalMismatch:
+            return "the server said the upload came from a different source"
+        }
+    }
+}
+
+/// Local record of an upload the receiver permanently rejected and the outbox moved aside.
+/// Holds no Health values: the payload itself stays in the outbox's quarantine folder until
+/// the user discards it.
+public struct FileOutboxQuarantineRecord: Codable, Equatable, Identifiable, Sendable {
+    public let itemID: String
+    public let reason: PermanentUploadRejection
+    public let statusCode: Int
+    public let quarantinedAt: Date
+    public let byteCount: Int
+
+    public var id: String { itemID }
+
+    public init(
+        itemID: String,
+        reason: PermanentUploadRejection,
+        statusCode: Int,
+        quarantinedAt: Date,
+        byteCount: Int
+    ) {
+        self.itemID = itemID
+        self.reason = reason
+        self.statusCode = statusCode
+        self.quarantinedAt = quarantinedAt
+        self.byteCount = byteCount
+    }
+}
+
 public struct FileOutboxMailboxBindingV1: Codable, Equatable, Sendable {
     public let payloadSHA256: String
     public let envelopeSHA256: String
@@ -343,6 +422,18 @@ public enum FileOutboxCoreLaneUploadProof: String, Codable, Equatable, Sendable 
     case workouts
 }
 
+/// Result of quarantining one item: the stored record and the cursor checkpoint of the
+/// enqueue transaction that was dropped with it (nil when that transaction had none).
+public struct FileOutboxQuarantineOutcome: Equatable, Sendable {
+    public let record: FileOutboxQuarantineRecord
+    public let cursorCheckpoint: FileOutboxCursorCheckpoint?
+
+    public init(record: FileOutboxQuarantineRecord, cursorCheckpoint: FileOutboxCursorCheckpoint?) {
+        self.record = record
+        self.cursorCheckpoint = cursorCheckpoint
+    }
+}
+
 public struct FileOutboxCursorCheckpoint: Codable, Equatable, Sendable {
     public let receiverIdentity: String
     public let sourceKey: String
@@ -370,6 +461,10 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
     public let cursorCheckpoint: FileOutboxCursorCheckpoint?
     public let pendingGenerationRetirements: [String: Int]
     public let stepsRawAndDailyCoverage: Bool?
+    /// True when a rejected entry was quarantined out of this transaction. The cursor then
+    /// moves past the window without an upload proof, since the receiver never accepted it.
+    public let hasQuarantinedEntries: Bool
+    public let receiverIdentity: String?
 
     public var eligiblePendingGenerationRetirements: [String: Int] {
         pendingGenerationRetirements.filter {
@@ -381,12 +476,16 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
         itemIDs: [String] = [],
         cursorCheckpoint: FileOutboxCursorCheckpoint?,
         pendingGenerationRetirements: [String: Int],
-        stepsRawAndDailyCoverage: Bool? = nil
+        stepsRawAndDailyCoverage: Bool? = nil,
+        hasQuarantinedEntries: Bool = false,
+        receiverIdentity: String? = nil
     ) {
         self.itemIDs = itemIDs
         self.cursorCheckpoint = cursorCheckpoint
         self.pendingGenerationRetirements = pendingGenerationRetirements
         self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
+        self.hasQuarantinedEntries = hasQuarantinedEntries
+        self.receiverIdentity = receiverIdentity
     }
 }
 
@@ -439,6 +538,9 @@ public struct FileOutboxFlushSummary: Equatable, Sendable {
     public let failedItemIDs: [String]
     public let failedDescriptions: [String]
     public let mailboxDeliveryDiagnosticLine: String
+    /// Items moved to quarantine after a permanent rejection, counted at the
+    /// quarantine event rather than inferred from the other counters.
+    public let quarantinedCount: Int
 
     public var failedCount: Int { failedItemIDs.count }
 
@@ -447,8 +549,10 @@ public struct FileOutboxFlushSummary: Equatable, Sendable {
         uploadedCount: Int,
         failedItemIDs: [String],
         failedDescriptions: [String] = [],
-        mailboxDeliveryDiagnosticLine: String = ""
+        mailboxDeliveryDiagnosticLine: String = "",
+        quarantinedCount: Int = 0
     ) {
+        self.quarantinedCount = quarantinedCount
         self.attemptedCount = attemptedCount
         self.uploadedCount = uploadedCount
         self.failedItemIDs = failedItemIDs
@@ -529,6 +633,7 @@ public final class FileOutbox {
         let pendingGenerationRetirements: [String: Int]?
         let stepsRawAndDailyCoverage: Bool?
         let directAcknowledgedItemIDs: [String]?
+        let quarantinedItemIDs: [String]?
 
         init(
             version: Int,
@@ -536,7 +641,8 @@ public final class FileOutbox {
             cursorCheckpoint: FileOutboxCursorCheckpoint?,
             pendingGenerationRetirements: [String: Int]? = nil,
             stepsRawAndDailyCoverage: Bool? = nil,
-            directAcknowledgedItemIDs: [String]? = nil
+            directAcknowledgedItemIDs: [String]? = nil,
+            quarantinedItemIDs: [String]? = nil
         ) {
             self.version = version
             self.entries = entries
@@ -544,6 +650,7 @@ public final class FileOutbox {
             self.pendingGenerationRetirements = pendingGenerationRetirements
             self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
             self.directAcknowledgedItemIDs = directAcknowledgedItemIDs
+            self.quarantinedItemIDs = quarantinedItemIDs
         }
 
         var finalizationRecord: FileOutboxFinalizationRecord? {
@@ -553,12 +660,26 @@ public final class FileOutbox {
                 itemIDs: entries.map(\.id),
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: retirements,
-                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage
+                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
+                hasQuarantinedEntries: !(quarantinedItemIDs ?? []).isEmpty,
+                receiverIdentity: entries.first?.receiverIdentity
             )
         }
 
         var directAcknowledgedIDs: Set<String> {
             Set(directAcknowledgedItemIDs ?? [])
+        }
+
+        func removingEntry(id itemID: String) -> EnqueueTransaction {
+            EnqueueTransaction(
+                version: version,
+                entries: entries.filter { $0.id != itemID },
+                cursorCheckpoint: cursorCheckpoint,
+                pendingGenerationRetirements: pendingGenerationRetirements,
+                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
+                directAcknowledgedItemIDs: directAcknowledgedItemIDs,
+                quarantinedItemIDs: ((quarantinedItemIDs ?? []) + [itemID]).sorted()
+            )
         }
 
         func recordingDirectAcknowledgment(for itemID: String) -> EnqueueTransaction {
@@ -570,9 +691,18 @@ public final class FileOutbox {
                 cursorCheckpoint: cursorCheckpoint,
                 pendingGenerationRetirements: pendingGenerationRetirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-                directAcknowledgedItemIDs: acknowledged.sorted()
+                directAcknowledgedItemIDs: acknowledged.sorted(),
+                quarantinedItemIDs: quarantinedItemIDs
             )
         }
+    }
+
+    private struct DeferredRetirementJournal: Codable, Equatable {
+        static let currentVersion = 1
+
+        let version: Int
+        /// receiverIdentity -> lane -> retirement count
+        let lanes: [String: [String: Int]]
     }
 
     private struct EnqueueTransactionJournal: Codable, Equatable {
@@ -597,6 +727,8 @@ public final class FileOutbox {
     private static let terminalResetRequestFilename = ".terminal-reset-request"
     private static let enqueueTransactionFilename = ".enqueue-transaction"
     private static let mailboxEnvelopeIntentFilename = ".mailbox-envelope-intent"
+    private static let quarantineDirectoryName = "quarantine"
+    private static let quarantineRecordExtension = "record"
     private let directory: URL
     private let fileManager: FileManager
     /// Serialises all instance access. The outbox is shared between the main actor and
@@ -1123,6 +1255,171 @@ public final class FileOutbox {
             try requireDirectRetirementAllowed(itemID: item.id)
         }
         return uploadable
+    }
+
+    /// Moves a permanently rejected item out of the FIFO so the items behind it can send.
+    ///
+    /// The payload is kept in a quarantine folder with a small record (reason, status code,
+    /// time, size) until `discardQuarantinedItem` removes it. The enqueue transaction that
+    /// owns the item is dropped without applying its cursor checkpoint, so the lane's cursor
+    /// does not advance past data the receiver never accepted and the next sync rebuilds it.
+    /// Items of the same transaction that are still queued stay and send normally. A payload
+    /// byte-identical to one already quarantined is not stored twice; the stored record is
+    /// returned for it. Returns nil when the
+    /// item is no longer pending.
+    @discardableResult
+    public func quarantineItem(
+        id: String,
+        reason: PermanentUploadRejection,
+        statusCode: Int,
+        at now: Date = Date()
+    ) throws -> FileOutboxQuarantineRecord? {
+        try quarantineItemReturningCheckpoint(
+            id: id,
+            reason: reason,
+            statusCode: statusCode,
+            at: now
+        )?.record
+    }
+
+    /// Same as `quarantineItem`, and also returns the cursor checkpoint of the enqueue
+    /// transaction that was dropped. The caller advances the lane cursor past the rejected
+    /// window with that checkpoint, without an upload proof: the receiver never accepted
+    /// the data, so nothing is claimed for it. The quarantined payload stays on device.
+    public func quarantineItemReturningCheckpoint(
+        id: String,
+        reason: PermanentUploadRejection,
+        statusCode: Int,
+        at now: Date = Date()
+    ) throws -> FileOutboxQuarantineOutcome? {
+        try requireUploadAdmission()
+        guard Self.isSafeItemID(id) else { return nil }
+        try requireDirectRetirementAllowed(itemID: id)
+        guard let item = try pendingItem(id: id),
+              fileManager.fileExists(atPath: item.fileURL.path) else {
+            return nil
+        }
+        let attributes = try fileManager.attributesOfItem(atPath: item.fileURL.path)
+        let record = FileOutboxQuarantineRecord(
+            itemID: id,
+            reason: reason,
+            statusCode: statusCode,
+            quarantinedAt: now,
+            byteCount: (attributes[.size] as? NSNumber)?.intValue ?? 0
+        )
+
+        // The cursor advances past a quarantined window with its checkpoint, so the next sync
+        // does not rebuild the same rejected bytes. Keep one copy of identical payloads.
+        // A failed read is never a match: only two successful reads of equal bytes count.
+        let itemData = try Data(contentsOf: item.fileURL)
+        let duplicate = try quarantinedItems().first { existing in
+            guard existing.byteCount == record.byteCount,
+                  let existingData = try? Data(contentsOf: quarantinedPayloadURL(for: existing.itemID))
+            else { return false }
+            return existingData == itemData
+        }
+        if duplicate == nil {
+            try fileManager.createDirectory(at: quarantineDirectory, withIntermediateDirectories: true)
+            try Self.applySensitiveFileAttributes(to: quarantineDirectory, fileManager: fileManager)
+            let recordURL = quarantineRecordURL(for: id)
+            try JSONEncoder().encode(record).write(to: recordURL, options: [.atomic])
+            try Self.applySensitiveFileAttributes(to: recordURL, fileManager: fileManager)
+        }
+
+        // Drop the owning transaction first: if the payload moved first, recovery would
+        // treat the transaction as incomplete and delete its remaining payloads.
+        // Only the rejected entry leaves its transaction. Siblings stay queued, and the cursor
+        // checkpoint is released only when the transaction has no entries left.
+        let transactionsBeforeDrop = try loadEnqueueTransactions()
+        var transactions = transactionsBeforeDrop
+        var droppedCheckpoint: FileOutboxCursorCheckpoint?
+        if let index = transactions.firstIndex(where: { $0.entries.contains { $0.id == id } }) {
+            let transaction = transactions[index]
+            if transaction.entries.count > 1 {
+                transactions[index] = transaction.removingEntry(id: id)
+            } else {
+                // The window is dropped with a rejected entry. Park its retirements on the lane
+                // before the transaction goes, so they are not lost and never applied here.
+                if let receiverIdentity = transaction.entries.first?.receiverIdentity {
+                    try deferRetirements(
+                        transaction.pendingGenerationRetirements ?? [:],
+                        receiverIdentity: receiverIdentity
+                    )
+                }
+                droppedCheckpoint = transaction.cursorCheckpoint
+                transactions.remove(at: index)
+            }
+            try persistEnqueueTransactions(transactions)
+        }
+
+        do {
+            if duplicate != nil {
+                try removeIfExists(item.fileURL)
+            } else {
+                let destinationURL = quarantinedPayloadURL(for: id)
+                try removeIfExists(destinationURL)
+                try fileManager.moveItem(at: item.fileURL, to: destinationURL)
+                try Self.applySensitiveFileAttributes(to: destinationURL, fileManager: fileManager)
+            }
+        } catch {
+            // Put the transaction back so siblings are not orphaned if the payload move fails.
+            try? persistEnqueueTransactions(transactionsBeforeDrop)
+            throw error
+        }
+        _ = try reconciledManifest()
+        // A duplicate returns the stored record, so the outcome always names an entry that
+        // quarantinedItems() returns. Callers use the outcome for its cursor checkpoint and counts.
+        return FileOutboxQuarantineOutcome(
+            record: duplicate ?? record,
+            cursorCheckpoint: droppedCheckpoint
+        )
+    }
+
+    /// Quarantined uploads that still have their payload, oldest first.
+    public func quarantinedItems() throws -> [FileOutboxQuarantineRecord] {
+        guard fileManager.fileExists(atPath: quarantineDirectory.path) else { return [] }
+        let decoder = JSONDecoder()
+        return try fileManager
+            .contentsOfDirectory(at: quarantineDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == Self.quarantineRecordExtension }
+            .compactMap { try? decoder.decode(FileOutboxQuarantineRecord.self, from: Data(contentsOf: $0)) }
+            .filter { fileManager.fileExists(atPath: quarantinedPayloadURL(for: $0.itemID).path) }
+            .sorted { lhs, rhs in
+                lhs.quarantinedAt == rhs.quarantinedAt
+                    ? lhs.itemID < rhs.itemID
+                    : lhs.quarantinedAt < rhs.quarantinedAt
+            }
+    }
+
+    /// Permanently deletes one quarantined upload and its record. This is the user's
+    /// "discard" action; nothing else removes quarantined data.
+    public func discardQuarantinedItem(id: String) throws {
+        guard Self.isSafeItemID(id) else { return }
+        try removeIfExists(quarantinedPayloadURL(for: id))
+        try removeIfExists(quarantineRecordURL(for: id))
+    }
+
+    /// Discards every quarantined upload. Returns how many were removed.
+    @discardableResult
+    public func discardAllQuarantinedItems() throws -> Int {
+        let records = try quarantinedItems()
+        for record in records {
+            try discardQuarantinedItem(id: record.itemID)
+        }
+        return records.count
+    }
+
+    private var quarantineDirectory: URL {
+        directory.appendingPathComponent(Self.quarantineDirectoryName, isDirectory: true)
+    }
+
+    private func quarantinedPayloadURL(for id: String) -> URL {
+        quarantineDirectory.appendingPathComponent(id).appendingPathExtension("json")
+    }
+
+    private func quarantineRecordURL(for id: String) -> URL {
+        quarantineDirectory.appendingPathComponent(id)
+            .appendingPathExtension(Self.quarantineRecordExtension)
     }
 
     public func pendingItem(id: String) throws -> FileOutboxItem? {
@@ -1798,6 +2095,83 @@ public final class FileOutbox {
 
     private var enqueueTransactionURL: URL {
         directory.appendingPathComponent(Self.enqueueTransactionFilename)
+    }
+
+    // MARK: Retirements deferred by quarantined windows
+
+    private static let deferredRetirementFilename = ".deferred-retirements"
+
+    private var deferredRetirementURL: URL {
+        directory.appendingPathComponent(Self.deferredRetirementFilename)
+    }
+
+    /// Peeks the retirements parked for a receiver's lanes. They are applied only when a
+    /// later window on that receiver finishes with nothing quarantined.
+    func deferredRetirements(receiverIdentity: String) throws -> [String: Int] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return try loadDeferredRetirements()[receiverIdentity] ?? [:]
+    }
+
+    /// Parks retirements from a window that had a rejected entry. Keeps the larger count
+    /// per lane, so a repeated save after a crash is idempotent.
+    func deferRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !retirements.isEmpty else { return }
+        var lanes = try loadDeferredRetirements()
+        var lane = lanes[receiverIdentity] ?? [:]
+        for (laneKey, count) in retirements {
+            lane[laneKey] = max(lane[laneKey] ?? 0, count)
+        }
+        lanes[receiverIdentity] = lane
+        try persistDeferredRetirements(lanes)
+    }
+
+    /// Replaces a receiver's parked retirements with what is still unapplied.
+    /// An empty map removes the receiver's entry.
+    func setDeferredRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        var lanes = try loadDeferredRetirements()
+        if retirements.isEmpty {
+            guard lanes.removeValue(forKey: receiverIdentity) != nil else { return }
+        } else {
+            lanes[receiverIdentity] = retirements
+        }
+        try persistDeferredRetirements(lanes)
+    }
+
+    /// Drops every parked retirement for a receiver on a full lane reset.
+    func clearDeferredRetirements(receiverIdentity: String) throws {
+        try setDeferredRetirements([:], receiverIdentity: receiverIdentity)
+    }
+
+    private func loadDeferredRetirements() throws -> [String: [String: Int]] {
+        guard fileManager.fileExists(atPath: deferredRetirementURL.path) else { return [:] }
+        let journal = try JSONDecoder().decode(
+            DeferredRetirementJournal.self,
+            from: Data(contentsOf: deferredRetirementURL)
+        )
+        guard journal.version == DeferredRetirementJournal.currentVersion else {
+            throw SequenceError.invalidManifest
+        }
+        return journal.lanes
+    }
+
+    private func persistDeferredRetirements(_ lanes: [String: [String: Int]]) throws {
+        guard !lanes.isEmpty else {
+            try removeIfExists(deferredRetirementURL)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let journal = DeferredRetirementJournal(
+            version: DeferredRetirementJournal.currentVersion,
+            lanes: lanes
+        )
+        try encoder.encode(journal).write(to: deferredRetirementURL, options: [.atomic])
+        try Self.applySensitiveFileAttributes(to: deferredRetirementURL, fileManager: fileManager)
     }
 
     private var mailboxEnvelopeIntentURL: URL {
@@ -2605,6 +2979,13 @@ public final class FileSleepSyncManifestStore: SleepSyncManifestStoring {
         }
         if fileManager.fileExists(atPath: pendingTransitionFileURL.path) {
             try fileManager.removeItem(at: pendingTransitionFileURL)
+        }
+        // A full lane reset drops retirements parked by rejected windows as well.
+        // This store is not the outbox, so it names the parked-retirement file itself.
+        let deferredRetirementURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(".deferred-retirements")
+        if fileManager.fileExists(atPath: deferredRetirementURL.path) {
+            try fileManager.removeItem(at: deferredRetirementURL)
         }
     }
 
