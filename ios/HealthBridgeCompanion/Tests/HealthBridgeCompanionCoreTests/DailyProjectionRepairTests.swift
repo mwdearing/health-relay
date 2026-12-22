@@ -320,4 +320,16 @@ final class DailyProjectionRepairTests: XCTestCase {
                 .write(to: directory.appendingPathComponent(".fifo-sequence"), options: .atomic)
         }
     }
+
+    func testResetBetweenObservationReservationAndWriteIsRefused() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let order = try fixture.outbox.reserveDailyProjectionObservation()
+        let raw = try fixture.batch([(fixture.a, 6)])
+        try fixture.outbox.resetSynchronizationState()
+        XCTAssertThrowsError(try fixture.outbox.prepareProjectionRawBatches(
+            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
+            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
+        ))
+    }
 }
