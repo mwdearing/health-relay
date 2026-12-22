@@ -6925,9 +6925,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     ) {
                         // Move the lane cursor past the rejected window so the next sync does
                         // not rebuild and re-reject the same bytes. No upload proof is recorded.
-                        if let checkpoint = outcome.cursorCheckpoint {
-                            try? cursorFinalizer.advanceCursorPastQuarantine(checkpoint)
-                        }
+                        try? cursorFinalizer.completeAfterQuarantine(
+                            outcome,
+                            receiverBindingID: receiverIdentity
+                        )
                         outbox.noteDiagnosticDelivery(itemID: item.id, outcome: .rejected)
                         quarantinedCount += 1
                         noteQuarantinedUpload(rejection, statusCode: statusCode)

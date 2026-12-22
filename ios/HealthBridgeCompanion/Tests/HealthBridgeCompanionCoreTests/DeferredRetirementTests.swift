@@ -1,0 +1,78 @@
+import XCTest
+@testable import HealthBridgeCompanionCore
+
+final class DeferredRetirementTests: XCTestCase {
+    func testRejectedLastEntryParksItsRetirementsInsteadOfDroppingThem() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let items = try outbox.enqueueSequence(
+            [Data("synthetic-chunk".utf8)],
+            receiverIdentity: "receiver-a",
+            pendingGenerationRetirements: ["steps": 2]
+        )
+
+        _ = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: items[0].id,
+            reason: .invalidPayload,
+            statusCode: 422
+        ))
+
+        // The retirement is kept for a later clean window. It is not applied here.
+        XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-a"), ["steps": 2])
+    }
+
+    func testParkedRetirementsSurviveRelaunch() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        try outbox.deferRetirements(["heart_rate": 1], receiverIdentity: "receiver-a")
+
+        let relaunched = try FileOutbox(directory: directory)
+
+        XCTAssertEqual(
+            try relaunched.deferredRetirements(receiverIdentity: "receiver-a"),
+            ["heart_rate": 1]
+        )
+    }
+
+    func testParkingKeepsTheLargerCountSoARepeatedSaveIsIdempotent() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+
+        try outbox.deferRetirements(["steps": 2], receiverIdentity: "receiver-a")
+        try outbox.deferRetirements(["steps": 2], receiverIdentity: "receiver-a")
+        try outbox.deferRetirements(["steps": 1], receiverIdentity: "receiver-a")
+
+        XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-a"), ["steps": 2])
+    }
+
+    func testAbsentStoreLoadsAsEmpty() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+
+        XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-a"), [:])
+    }
+
+    func testLaneResetDropsParkedRetirements() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        try outbox.deferRetirements(["steps": 3], receiverIdentity: "receiver-a")
+
+        try outbox.resetSynchronizationState()
+
+        XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-a"), [:])
+    }
+
+    func testParkingIsKeyedByReceiver() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        try outbox.deferRetirements(["steps": 1], receiverIdentity: "receiver-a")
+
+        XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-b"), [:])
+    }
+}

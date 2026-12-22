@@ -970,15 +970,11 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                         reason: rejection,
                         statusCode: statusCode
                     )
-                    if let checkpoint = outcome?.cursorCheckpoint {
-                        try self.directCursorFinalizer(outbox: outbox)
-                            .advanceCursorPastQuarantine(checkpoint)
-                    } else if outcome != nil, let bindingID = settingsStore.receiverBindingID {
-                        // Siblings remain. If they were all acknowledged before this rejection,
-                        // the transaction is complete now: finalize it instead of waiting for
-                        // the next pass, so the cursor does not stall.
-                        _ = try self.directCursorFinalizer(outbox: outbox)
-                            .finalizeDirectAcknowledgments(receiverBindingID: bindingID)
+                    if let outcome, let bindingID = settingsStore.receiverBindingID {
+                        try self.directCursorFinalizer(outbox: outbox).completeAfterQuarantine(
+                            outcome,
+                            receiverBindingID: bindingID
+                        )
                     }
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .rejected)
                 }

@@ -122,6 +122,20 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
         finalizeUploadProof(checkpoint)
     }
 
+    /// The one post-quarantine step both upload paths call. A dropped window moves the cursor
+    /// past itself. Otherwise its remaining siblings may already be acknowledged, so finalize
+    /// now instead of waiting for the next pass, which would stall the cursor.
+    public func completeAfterQuarantine(
+        _ outcome: FileOutboxQuarantineOutcome,
+        receiverBindingID: String
+    ) throws {
+        if let checkpoint = outcome.cursorCheckpoint {
+            try advanceCursorPastQuarantine(checkpoint)
+        } else {
+            _ = try finalizeDirectAcknowledgments(receiverBindingID: receiverBindingID)
+        }
+    }
+
     /// Advances the lane cursor past a permanently rejected window that was quarantined.
     /// Only the cursor moves. No upload proof is recorded, because the receiver never
     /// accepted the data; the quarantined payload stays on device for review.
