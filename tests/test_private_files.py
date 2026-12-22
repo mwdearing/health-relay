@@ -213,7 +213,7 @@ def test_repair_optional_sidecar_unlinked_after_open_is_skipped(tmp_path: Path) 
         # Simulate the zero-link case: the inode is gone but the path check
         # must still refuse to repair it when the sidecar is optional.
         with pytest.raises(FileNotFoundError):
-            repair_private_file_mode(sidecar, optional_sidecar=True)
+            _ = repair_private_file_mode(sidecar, optional_sidecar=True)
     finally:
         os.close(fd)
 
@@ -229,7 +229,7 @@ def test_repair_optional_sidecar_replaced_at_same_path_is_repaired(
         sidecar.unlink()
         sidecar.write_bytes(b"new")
         sidecar.chmod(0o644)
-        repair_private_file_mode(sidecar, optional_sidecar=True)
+        _ = repair_private_file_mode(sidecar, optional_sidecar=True)
         assert sidecar.stat().st_mode & 0o777 == 0o600
     finally:
         os.close(fd)

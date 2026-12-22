@@ -131,6 +131,10 @@ def _counts(connection: sqlite3.Connection, tables: set[str]) -> dict[str, int]:
     }
 
 
+def _identity_prepare_batch(_connection: object, batch: object) -> object:
+    return batch
+
+
 def _database_at_016(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ids = database_module.MIGRATION_IDS
     assert ids[: len(ids) - len(PORTED)][-1] == FORK_LAST_BEFORE_PORT
@@ -139,7 +143,7 @@ def _database_at_016(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         # Seed the pre-port fixture without the projection preparation step:
         # production ingest always runs initialize_database first, so this
         # path only exists here.
-        hooks.setattr(records_module, "prepare_batch", lambda _c, batch: batch)
+        hooks.setattr(records_module, "prepare_batch", _identity_prepare_batch)
         return initialized_fixture_db(tmp_path)
 
 
