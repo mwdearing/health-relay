@@ -133,4 +133,64 @@ final class QuarantinedWindowProofTests: XCTestCase {
             "synthetic-anchor"
         )
     }
+
+    /// A rejected window parks its generation retirement instead of applying it. The retirement is
+    /// applied only when a later window on the same receiver finishes clean and covers that type.
+    func testParkedRetirementIsAppliedOnlyByALaterCleanWindow() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let suite = "QuarantinedWindowProofTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let background = BackgroundSyncSettingsStore(userDefaults: defaults)
+        let cursors = RecordingSyncCursorStore()
+        let finalizer = OutboxDeliveryCursorFinalizer(
+            outbox: outbox,
+            cursorStore: cursors,
+            proofStore: nil,
+            pendingGenerationStore: background
+        )
+
+        let rejected = try outbox.enqueueSequence(
+            [Data("synthetic-rejected".utf8)],
+            receiverIdentity: receiver,
+            cursorCheckpoint: makeCheckpoint(),
+            pendingGenerationRetirements: ["heart_rate": 1]
+        )
+        let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: rejected[0].id,
+            reason: .invalidPayload,
+            statusCode: 422
+        ))
+        try finalizer.completeAfterQuarantine(outcome, receiverBindingID: receiver)
+        XCTAssertEqual(
+            try outbox.deferredRetirements(receiverIdentity: receiver),
+            ["heart_rate": 1],
+            "a rejected window parks its retirement rather than applying it"
+        )
+
+        let clean = try outbox.enqueueSequence(
+            [Data("synthetic-clean".utf8)],
+            receiverIdentity: receiver,
+            cursorCheckpoint: FileOutboxCursorCheckpoint(
+                receiverIdentity: receiver,
+                sourceKey: source,
+                cursorKind: kind,
+                cursorValue: "synthetic-anchor-2",
+                coreLaneUploadProof: .steps
+            ),
+            pendingGenerationRetirements: ["heart_rate": 1]
+        )
+        try finalizer.recordDirectReceiverAcceptance(
+            itemID: clean[0].id,
+            receiverBindingID: receiver
+        )
+
+        XCTAssertEqual(
+            try outbox.deferredRetirements(receiverIdentity: receiver),
+            [:],
+            "the later clean window applies the parked retirement and clears it"
+        )
+    }
 }
