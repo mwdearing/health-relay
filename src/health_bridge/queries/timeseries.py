@@ -98,7 +98,11 @@ def get_timeseries(
         missing_data_notes=(
             *unknown_notes,
             *notes_for_count(len(points)),
-            *((PROJECTION_NOTE,) if any(point.projection_status is not None for point in points) else ()),
+            *(
+                (PROJECTION_NOTE,)
+                if any(point.projection_status is not None for point in points)
+                else ()
+            ),
         ),
         truncated=truncated,
     )

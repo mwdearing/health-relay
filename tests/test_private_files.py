@@ -7,6 +7,7 @@ import pytest
 from health_bridge.private_files import (
     ensure_private_directory,
     ensure_private_file,
+    repair_private_file_mode,
     write_private_text_file,
 )
 
@@ -203,8 +204,6 @@ def test_ensure_private_file_closes_new_fd_when_fstat_fails(
 
 
 def test_repair_optional_sidecar_unlinked_after_open_is_skipped(tmp_path: Path) -> None:
-    from health_bridge.private_files import repair_private_file_mode
-
     sidecar = tmp_path / "health.sqlite-wal"
     sidecar.write_bytes(b"")
     sidecar.chmod(0o644)
@@ -213,9 +212,24 @@ def test_repair_optional_sidecar_unlinked_after_open_is_skipped(tmp_path: Path) 
         sidecar.unlink()
         # Simulate the zero-link case: the inode is gone but the path check
         # must still refuse to repair it when the sidecar is optional.
-        import pytest
-
         with pytest.raises(FileNotFoundError):
             repair_private_file_mode(sidecar, optional_sidecar=True)
+    finally:
+        os.close(fd)
+
+
+def test_repair_optional_sidecar_replaced_at_same_path_is_repaired(
+    tmp_path: Path,
+) -> None:
+    sidecar = tmp_path / "health.sqlite-wal"
+    sidecar.write_bytes(b"old")
+    sidecar.chmod(0o600)
+    fd = os.open(sidecar, os.O_RDONLY)
+    try:
+        sidecar.unlink()
+        sidecar.write_bytes(b"new")
+        sidecar.chmod(0o644)
+        repair_private_file_mode(sidecar, optional_sidecar=True)
+        assert sidecar.stat().st_mode & 0o777 == 0o600
     finally:
         os.close(fd)

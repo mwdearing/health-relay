@@ -12,7 +12,10 @@ RECORD_ROWS: Final = TypeAdapter(list[tuple[str, str, str]])
 FENCE_ROWS: Final = TypeAdapter(list[tuple[str, str]])
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 def test_existing_projection_state_gains_order_index_without_changing_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -70,7 +73,10 @@ def test_existing_projection_state_gains_order_index_without_changing_values(
     assert root.current_total(db) == 0.0
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 @pytest.mark.parametrize("sequence", [10, 2**63, 2**64 - 3])
 def test_newer_indexed_fence_blocks_old_daily_but_allows_new_actual_zero(
     tmp_path: Path, sequence: int
