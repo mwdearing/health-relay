@@ -349,6 +349,38 @@ final class DailyProjectionRepairTests: XCTestCase {
         }
     }
 
+    func testMultiChunkRawBatchGivesEachChunkAnObservationNamingOnlyItsRecords() throws {
+        // Regression: the step path used to prepare one observation over the whole batch and split
+        // afterwards, so a chunk could carry intervals for records sent in another chunk.
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let order = try fixture.outbox.reserveDailyProjectionObservation()
+        let raw = try fixture.batch([
+            (fixture.a, 1),
+            (fixture.a.addingTimeInterval(3_600), 2),
+            (fixture.a.addingTimeInterval(7_200), 3),
+        ])
+        let chunks = OutboundBatchSizePolicy.bounded(raw, maxRecordsPerBatch: 1)
+        XCTAssertGreaterThan(chunks.count, 1)
+        let prepared = try fixture.outbox.prepareProjectionRawBatches(
+            chunks, order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
+            fallbackStart: fixture.a, end: fixture.end, calendar: fixture.calendar
+        )
+        XCTAssertEqual(prepared.count, chunks.count)
+        var observedChunks = 0
+        for batch in prepared {
+            let ids = Set(batch.samples.map(\.clientRecordID))
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix("daily_projection_observation:") {
+                observedChunks += 1
+                let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(cursor.cursorValue.utf8)) as? [String: Any])
+                let intervals = try XCTUnwrap(value["raw_intervals"] as? [[String: Any]])
+                let named = Set(intervals.compactMap { $0["client_record_id"] as? String })
+                XCTAssertTrue(named.isSubset(of: ids), "observation names records outside its chunk")
+            }
+        }
+        XCTAssertGreaterThan(observedChunks, 0)
+    }
+
     func testClearInProgressRefusesObservationPrepareAndWritesNothing() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
