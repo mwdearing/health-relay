@@ -998,12 +998,12 @@ public final class FileOutbox {
         manifest.projectionIntervals = index
         manifest.projectionRepairs = repairs
         try persistManifest(manifest)
-        return try batches.map { batch in
+        return try batches.enumerated().map { index, batch in
             let ids = Set(batch.samples.map(\.clientRecordID) + batch.deletedRecords.map(\.clientRecordID))
             return try DailyProjectionObservation(
                 order: order, typeCode: typeCode,
                 rawIntervals: evidence.values.filter { ids.contains($0.clientRecordID) }.sorted { $0.clientRecordID < $1.clientRecordID }
-            ).appending(to: batch)
+            ).appending(to: batch, carriesOrdinaryCursors: index == batches.count - 1)
         }
     }
 
