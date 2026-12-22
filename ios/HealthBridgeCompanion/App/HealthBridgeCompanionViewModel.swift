@@ -299,6 +299,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     /// Uploads the server permanently rejected that the outbox moved aside so later uploads
     /// could send. They stay on this iPhone until the user discards them.
     @Published private(set) var quarantinedUploadCount = 0
+    /// ECG recordings sent summary-only in the last foreground read, because a waveform had a gap.
+    @Published private(set) var omittedWaveformCount = 0
     @Published private(set) var hasPendingSleepTransition = false
     @Published private(set) var hasPendingOutboxDeletion = false
     @Published private(set) var hasPendingPrivateStorageRecovery = false
@@ -5008,6 +5010,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 windowEnd: end,
                 generatedAt: now
             )
+            omittedWaveformCount = ElectrocardiogramSyncBatchFactory.omittedWaveformCount(in: recordings)
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
                 statusIsError = false
