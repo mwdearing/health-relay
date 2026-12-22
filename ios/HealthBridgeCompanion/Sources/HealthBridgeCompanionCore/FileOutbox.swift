@@ -972,6 +972,7 @@ public final class FileOutbox {
             }
         }
         for batch in batches {
+            let sampleIDs = Set(batch.samples.map(\.clientRecordID))
             for sample in batch.samples {
                 guard let start = HealthBridgeUTCFormatter.date(from: sample.startTime),
                       let end = HealthBridgeUTCFormatter.date(from: sample.endTime) else {
@@ -988,7 +989,10 @@ public final class FileOutbox {
                 let identity = key + "\n" + deletion.clientRecordID
                 if let previous = index[identity] {
                     note(previous)
-                    evidence[deletion.clientRecordID] = .init(clientRecordID: deletion.clientRecordID, start: previous.start, end: previous.end)
+                    // A record also present as an add/update in this batch keeps its current interval as evidence.
+                    if !sampleIDs.contains(deletion.clientRecordID) {
+                        evidence[deletion.clientRecordID] = .init(clientRecordID: deletion.clientRecordID, start: previous.start, end: previous.end)
+                    }
                 } else {
                     let start = manifest.projectionHistory?[key] ?? fallbackStart
                     note(ProjectionInterval(start: start, end: today))

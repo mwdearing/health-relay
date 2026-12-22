@@ -4897,6 +4897,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return .failed
             }
             guard !aggregateBatch.samples.isEmpty else {
+                // Empty totals are unknown availability, not zero: keep pending retirements unacknowledged.
+                if executionMode == .automatic { backgroundAutomaticSyncUnknownStatistics = true }
                 statusIsError = false
                 statusMessage = "HealthKit returned no daily activity totals for the selected sync window. Nothing sent."
                 return .noPayload
