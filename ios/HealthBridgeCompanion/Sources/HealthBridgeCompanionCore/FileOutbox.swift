@@ -922,6 +922,8 @@ public final class FileOutbox {
     }
 
     public func reserveDailyProjectionObservation() throws -> DailyProjectionObservationOrder {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         try requireUploadAdmission()
         var manifest = try reconciledManifest()
         guard manifest.nextSequence < UInt64.max else { throw SequenceError.exhausted }
@@ -939,6 +941,8 @@ public final class FileOutbox {
         receiverBindingID: String, typeCode: String, fallbackStart: Date, end: Date,
         calendar: Calendar
     ) throws -> [HealthBridgeBatchV1] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         var manifest = try reconciledManifest()
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
@@ -1004,6 +1008,8 @@ public final class FileOutbox {
     }
 
     public func projectionRepairStart(receiverBindingID: String, sourceKey: String, typeCodes: [String]) throws -> Date? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         let manifest = try reconciledManifest()
         let repairs: [ProjectionRepair] = typeCodes.flatMap { (type: String) -> [ProjectionRepair] in
             let key: String = receiverBindingID + "\n" + sourceKey + "\n" + type
@@ -1066,6 +1072,8 @@ public final class FileOutbox {
         _ retirements: [String: Int], batch: HealthBridgeBatchV1,
         order: DailyProjectionObservationOrder, receiverBindingID: String
     ) throws -> [String: Int] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         let manifest = try reconciledManifest()
         let source = batch.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
         return retirements.filter { type, _ in
@@ -1085,6 +1093,8 @@ public final class FileOutbox {
         batch: HealthBridgeBatchV1, order: DailyProjectionObservationOrder,
         receiverBindingID: String, typeCodes: [String], start: Date, end: Date, calendar: Calendar
     ) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         let last = calendar.startOfDay(for: end)
         guard start < last else { return }
         var manifest = try reconciledManifest()
