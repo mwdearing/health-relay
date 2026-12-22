@@ -1361,7 +1361,7 @@ public final class FileOutbox {
         }
         _ = try reconciledManifest()
         return FileOutboxQuarantineOutcome(
-            record: duplicate ?? record,
+            record: record,
             cursorCheckpoint: droppedCheckpoint
         )
     }

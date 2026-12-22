@@ -19,9 +19,12 @@ def test_flush_quarantine_failure_does_not_escape_the_upload_catch() -> None:
     assert "try outbox.quarantineItemReturningCheckpoint(" not in block
 
 
-def test_duplicate_quarantine_returns_the_stored_record() -> None:
+def test_quarantine_outcome_names_the_rejected_item() -> None:
     source = FILE_OUTBOX.read_text(encoding="utf-8")
     start = source.index("public func quarantineItemReturningCheckpoint(")
     end = source.index("public func quarantinedItems()", start)
+    block = source[start:end]
 
-    assert "record: duplicate ?? record" in source[start:end]
+    # A duplicate payload reuses the stored copy; the outcome still names this item.
+    assert "record: record," in block
+    assert "duplicate ?? record" not in block
