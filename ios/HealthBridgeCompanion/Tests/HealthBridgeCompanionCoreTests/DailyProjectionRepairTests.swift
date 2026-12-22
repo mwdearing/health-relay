@@ -326,7 +326,8 @@ final class DailyProjectionRepairTests: XCTestCase {
         defer { fixture.remove() }
         let order = try fixture.outbox.reserveDailyProjectionObservation()
         let raw = try fixture.batch([(fixture.a, 6)])
-        try fixture.outbox.resetSynchronizationState()
+        // FileOutbox has no sync-reset API on this branch; simulate the reset by dropping the sequence manifest.
+        try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent(".fifo-sequence"))
         XCTAssertThrowsError(try fixture.outbox.prepareProjectionRawBatches(
             [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
             fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
@@ -341,24 +342,27 @@ final class DailyProjectionRepairTests: XCTestCase {
         let sample = try XCTUnwrap(base.samples.first)
         let raw = HealthBridgeBatchV1(
             generatedAt: base.generatedAt, exportWindow: base.exportWindow, sources: base.sources,
-            healthTypes: base.healthTypes, samples: [sample],
+            healthTypes: base.healthTypes, samples: [sample], workouts: [],
+            sleepSessions: [],
             deletedRecords: [
                 HealthBridgeDeletedRecord(
                     recordFamily: "sample", sourceKey: sample.sourceKey,
                     clientRecordID: sample.clientRecordID, deletedAt: sample.endTime
                 )
-            ]
+            ],
+            sync: base.sync
         )
         let prepared = try fixture.outbox.prepareProjectionRawBatches(
             [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
             fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
         )
         XCTAssertEqual(prepared.count, 1)
-        let cursor = try XCTUnwrap(prepared[0].sync.cursors.first {
+        let cursors = prepared[0].sync.cursors.filter {
             $0.cursorKind.hasPrefix("daily_projection_observation:")
-        })
+        }
+        let cursor = try XCTUnwrap(cursors.first)
         let observation = try JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))
-        XCTAssertEqual(observation.rawIntervals.map(\.clientRecordID), [sample.clientRecordID])
+        XCTAssertEqual(observation.rawIntervals.map { $0.clientRecordID }, [sample.clientRecordID])
         XCTAssertEqual(observation.rawIntervals.first?.startTime, sample.startTime)
         XCTAssertEqual(observation.rawIntervals.first?.endTime, sample.endTime)
     }

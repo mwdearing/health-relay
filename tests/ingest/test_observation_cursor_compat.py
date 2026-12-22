@@ -119,8 +119,12 @@ def test_main_receiver_accepts_steps_observation_cursor(tmp_path: Path) -> None:
 
     assert result is not None
     with sqlite3.connect(db_path) as connection:
-        sample_count = int(connection.execute("select count(*) from samples").fetchone()[0])
-        total = float(connection.execute("select sum(value) from samples").fetchone()[0])
+        sample_count = int(
+            connection.execute("select count(*) from samples").fetchone()[0]
+        )
+        total = float(
+            connection.execute("select sum(value) from samples").fetchone()[0]
+        )
 
     assert sample_count == 2
     assert total == 800.0
