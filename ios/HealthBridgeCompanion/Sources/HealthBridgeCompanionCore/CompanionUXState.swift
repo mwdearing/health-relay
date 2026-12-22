@@ -427,7 +427,8 @@ public enum CompanionPrimaryStatusMessage {
         // The diagnostic suffix repeats the description; match the description before it.
         let body = lowercasedMessage.components(separatedBy: " | domain=").first ?? lowercasedMessage
         if let match = ReceiverPairingBundleError.allCases.first(where: {
-            body.contains(($0.errorDescription ?? "").lowercased())
+            let description = ($0.errorDescription ?? "").lowercased()
+            return !description.isEmpty && body.contains(description)
         }) {
             return match.userMessage
         }

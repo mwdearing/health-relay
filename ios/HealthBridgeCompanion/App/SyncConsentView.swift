@@ -98,7 +98,7 @@ struct SyncConsentReviewView: View {
                         showWithdrawConfirmation = true
                     }
                 } else {
-                    Text("HealthRelay will not send data until you agree.")
+                    Text("Consent is not active. HealthRelay will not send data until you agree.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Button("Agree") {
