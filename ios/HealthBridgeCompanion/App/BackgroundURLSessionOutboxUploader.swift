@@ -799,7 +799,7 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
         let (orphans, suspected) = BackgroundUploadLedgerReconciler.confirmedOrphans(
             records: candidates,
             liveTaskIDs: Set(liveTasks.map(\.taskIdentifier)),
-            previouslySuspectedOrphanTaskIDs
+            previouslySuspected: previouslySuspectedOrphanTaskIDs
         )
         previouslySuspectedOrphanTaskIDs = suspected
         for orphan in orphans {
