@@ -1494,7 +1494,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 let serverRejection = summary.failedDescriptions.first {
                     CompanionSyncNowCompletion.isServerRejection($0)
                 }
-                noteManualDeliveryFailure(serverRejection ?? summary.failedDescriptions.first)
+                // Only the manual path (stopOnServerRejection) owns the run's failure; background flushes never do.
+                if stopOnServerRejection {
+                    noteManualDeliveryFailure(serverRejection ?? summary.failedDescriptions.first)
+                }
                 statusIsError = true
                 statusMessage = "Some queued uploads did not finish: attempted \(summary.attemptedCount), uploaded \(summary.uploadedCount), failed \(summary.failedCount). \(Self.firstFailureSentence(summary)) Queued uploads: \(pendingOutboxCount)."
                 // A server rejection stops Sync Now so the reason stays visible. A transport
