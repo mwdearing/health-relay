@@ -19,6 +19,7 @@ from pydantic import TypeAdapter
 
 import health_bridge.storage.database as database_module
 from health_bridge.storage import initialize_database
+from health_bridge.storage import records as records_module
 from tests.fixture_helpers import initialized_fixture_db
 
 MIGRATION_DIR = Path("src/health_bridge/storage/migrations")
@@ -135,6 +136,10 @@ def _database_at_016(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     assert ids[: len(ids) - len(PORTED)][-1] == FORK_LAST_BEFORE_PORT
     with monkeypatch.context() as hooks:
         hooks.setattr(database_module, "MIGRATION_IDS", ids[: len(ids) - len(PORTED)])
+        # Seed the pre-port fixture without the projection preparation step:
+        # production ingest always runs initialize_database first, so this
+        # path only exists here.
+        hooks.setattr(records_module, "prepare_batch", lambda _c, batch: batch)
         return initialized_fixture_db(tmp_path)
 
 
