@@ -135,7 +135,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 viewModel.statusMessage = "[Manual] lanes cancelled before start"
                 if Task.isCancelled {
                     viewModel.statusIsError = false
-                    viewModel.statusMessage = CompanionSyncNowCompletion.pausedByIOSMessage
+                    viewModel.statusMessage = CompanionSyncNowCompletion.manualCancelledMessage
                 } else {
                     // The exclusive transfer could not start: a background upload is unfinished.
                     viewModel.statusIsError = true
@@ -182,7 +182,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             if viewModel.pendingOutboxCount > 0 {
                 guard await viewModel.flushPendingOutbox(stopOnServerRejection: true) else {
                     if Task.isCancelled {
-                        viewModel.markManualSyncPausedByIOS()
+                        viewModel.markManualSyncCancelled()
                         return
                     }
                     viewModel.statusMessage = "Sync stopped: \(viewModel.statusMessage)"
@@ -199,7 +199,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             for lane in ManualSyncLane.allCases {
                 viewModel.statusMessage = "[Manual] lane \(lane)"
                 if Task.isCancelled {
-                    viewModel.markManualSyncPausedByIOS()
+                    viewModel.markManualSyncCancelled()
                     return
                 }
                 guard !viewModel.hasPendingPairing else {
@@ -210,7 +210,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 }
                 guard await runManualLane(lane) else {
                     if Task.isCancelled {
-                        viewModel.markManualSyncPausedByIOS()
+                        viewModel.markManualSyncCancelled()
                         return
                     }
                     viewModel.statusMessage = "[Manual] stopped at lane \(lane): \(viewModel.statusMessage)"
@@ -548,10 +548,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         firstManualDeliveryFailure = description
     }
 
-    /// iOS ended background time and cancelled the run. Nothing failed, so this is not an error.
-    private func markManualSyncPausedByIOS() {
+    /// A manual run is never reached by the iOS expiry handler, which cancels only the automatic
+    /// owner. So a cancelled Sync Now gets neutral copy, not the iOS pause message.
+    private func markManualSyncCancelled() {
         statusIsError = false
-        statusMessage = CompanionSyncNowCompletion.pausedByIOSMessage
+        statusMessage = CompanionSyncNowCompletion.manualCancelledMessage
     }
     #if canImport(HealthKit)
     private var automaticSyncActiveObserverCount = 0
@@ -1433,7 +1434,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         guard !Task.isCancelled else {
             // Only a manual Sync Now run owns the status line; background flushes stay silent.
             if stopOnServerRejection {
-                markManualSyncPausedByIOS()
+                markManualSyncCancelled()
             }
             return false
         }

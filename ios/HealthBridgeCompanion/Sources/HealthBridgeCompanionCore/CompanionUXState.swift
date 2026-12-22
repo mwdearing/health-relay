@@ -217,6 +217,10 @@ public enum CompanionSyncNowCompletion {
     public static let pausedByIOSMessage =
         "Sync paused because iOS stopped background time. Open HealthRelay and tap Sync Now to continue; queued uploads are kept."
 
+    /// Shown when a manual Sync Now run is cancelled. Only the automatic owner is reached by the
+    /// iOS expiry handler, so a manual cancel is never described as an iOS pause.
+    public static let manualCancelledMessage = "Sync was cancelled before it finished. Tap Sync Now to try again."
+
     /// Shown when Sync Now cannot start because a background upload is still finishing.
     public static let backgroundUploadStillFinishingMessage =
         "A background upload is still finishing. Try again in a moment."
