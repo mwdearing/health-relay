@@ -1431,7 +1431,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             return false
         }
         guard !Task.isCancelled else {
-            markManualSyncPausedByIOS()
+            // Only a manual Sync Now run owns the status line; background flushes stay silent.
+            if stopOnServerRejection {
+                markManualSyncPausedByIOS()
+            }
             return false
         }
         guard !hasPendingPairing else {
