@@ -69,7 +69,7 @@ public enum ElectrocardiogramSyncBatchFactory {
                     }
                     return series
                 }
-                return HealthBridgeElectrocardiogram(
+                let electrocardiogram = HealthBridgeElectrocardiogram(
                     clientRecordID: clientRecordID(for: recording.uuid),
                     sourceKey: source.sourceKey,
                     startTime: HealthBridgeUTCFormatter.string(from: recording.start),
@@ -80,6 +80,25 @@ public enum ElectrocardiogramSyncBatchFactory {
                     samplingFrequencyHz: recording.samplingFrequencyHz,
                     voltageCount: max(0, recording.voltageCount),
                     voltagesMicrovolts: voltages
+                )
+                // A waveform too large to send even alone is sent summary-only, so the reading still
+                // arrives. The phone counts it in its waveform-left-out tally. Other records that are
+                // too large still go out and reach the quarantine path on the receiver's 413.
+                guard voltages != nil,
+                      HealthBridgeBatchEncoder().encodedByteCount(of: electrocardiogram)
+                      > OutboundBatchSizePolicy.defaultMaxRecordBytesPerBatch
+                else { return electrocardiogram }
+                return HealthBridgeElectrocardiogram(
+                    clientRecordID: electrocardiogram.clientRecordID,
+                    sourceKey: electrocardiogram.sourceKey,
+                    startTime: electrocardiogram.startTime,
+                    endTime: electrocardiogram.endTime,
+                    classification: electrocardiogram.classification,
+                    symptomsStatus: electrocardiogram.symptomsStatus,
+                    averageHeartRateBPM: electrocardiogram.averageHeartRateBPM,
+                    samplingFrequencyHz: electrocardiogram.samplingFrequencyHz,
+                    voltageCount: electrocardiogram.voltageCount,
+                    voltagesMicrovolts: nil
                 )
             }
     }
