@@ -4852,7 +4852,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     before: end
                 )
             )
-            let start = ForegroundSyncWindowPolicy.windowStart(
+            let replayStart = ForegroundSyncWindowPolicy.windowStart(
                 fallbackStart: fallbackStart,
                 end: end,
                 cursorValue: cursorValue,
@@ -4860,6 +4860,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 alignToStartOfDay: true,
                 calendar: calendar
             )
+            guard let outbox else { throw CompanionPrivateStorageError.outboxUnavailable }
+            let repairStart = try outbox.projectionRepairStart(
+                receiverBindingID: receiverBindingID, sourceKey: sourceKey, typeCodes: typeCodes
+            )
+            let start = min(replayStart, repairStart ?? replayStart)
+            let observationOrder = try outbox.reserveDailyProjectionObservation()
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let aggregates: [HealthKitDailyActivityAggregate]
@@ -4879,7 +4885,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             try requireCurrentReceiverSyncProgressScope(progressScope)
-            guard let batch = DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            guard let aggregateBatch = DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
                 aggregates: aggregates,
                 typeCodes: typeCodes,
                 windowStart: start,
@@ -4890,16 +4896,34 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "No readable daily activity aggregate types are available. Nothing sent."
                 return .failed
             }
-            guard !batch.samples.isEmpty else {
-                statusIsError = false
-                statusMessage = "HealthKit returned no daily activity totals for the selected sync window. Nothing sent."
-                return .noPayload
+            let hasValues = !aggregateBatch.samples.isEmpty
+            if !hasValues, executionMode == .automatic { backgroundAutomaticSyncUnknownStatistics = true }
+            try outbox.noteProjectionStatisticsWindow(
+                batch: aggregateBatch, order: observationOrder, receiverBindingID: receiverBindingID,
+                typeCodes: typeCodes, start: start, end: end, calendar: calendar
+            )
+            var batch = aggregateBatch
+            for typeCode in typeCodes {
+                batch = try DailyProjectionObservation(
+                    order: observationOrder, typeCode: typeCode,
+                    statisticsWindow: HealthBridgeTimeWindow(
+                        startTime: HealthBridgeUTCFormatter.string(from: start),
+                        endTime: HealthBridgeUTCFormatter.string(from: end)
+                    )
+                ).appending(to: batch)
+            }
+            let coveredRetirements = try outbox.projectionRetirementsCovered(
+                pendingGenerationRetirements, batch: batch, order: observationOrder,
+                receiverBindingID: receiverBindingID
+            )
+            if executionMode == .automatic, coveredRetirements.count < pendingGenerationRetirements.count {
+                backgroundAutomaticSyncUnknownStatistics = true
             }
 
             statusMessage = "Uploading \(batch.samples.count) daily activity total(s) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
             let data = try encoder.encode(batch)
-            let cursor = shouldPersistSharedProgress
+            let cursor = shouldPersistSharedProgress && hasValues
                 ? batch.sync.cursors.first(where: {
                     $0.sourceKey == sourceKey
                         && $0.cursorKind == DailyActivityAggregateSyncPolicy.cursorKind
@@ -4920,7 +4944,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 to: url,
                 cursorCheckpoint: cursorCheckpoint,
                 executionMode: executionMode,
-                pendingGenerationRetirements: pendingGenerationRetirements,
+                pendingGenerationRetirements: coveredRetirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage
             )
             try requireCurrentReceiverSyncProgressScope(
@@ -4935,6 +4959,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 queuedDescription: "Queued \(batch.samples.count) daily activity total(s) behind earlier pending upload(s)",
                 outboxNotice: outboxNotice
             )
+            if !hasValues { return .noPayload }
             return deliveryResult.directUpload == nil
                 ? .queued(hasRecords: true)
                 : .accepted(hasRecords: true)
