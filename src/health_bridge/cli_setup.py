@@ -445,7 +445,7 @@ def _hostname_notice(*, scheme: str, host: str) -> str | None:
     if scheme != "http":
         return None
     try:
-        ipaddress.ip_address(bare)
+        _ = ipaddress.ip_address(bare)
     except ValueError:
         pass
     else:
