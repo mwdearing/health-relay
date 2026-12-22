@@ -153,7 +153,9 @@ public enum OutboundBatchSizePolicy {
     ) -> [[Element]] {
         var result: [[Element]] = []
         var current: [Element] = []
-        var currentBytes = 0
+        // A chunk encodes as a JSON array, so it starts with the two brackets.
+        let arrayOverhead = 2
+        var currentBytes = arrayOverhead
         for element in elements {
             // One byte for the array separator.
             let size = min(encoder.encodedByteCount(of: element), Int.max - 1) + 1
@@ -161,7 +163,7 @@ public enum OutboundBatchSizePolicy {
             if !current.isEmpty && (current.count >= recordLimit || overflowsBytes) {
                 result.append(current)
                 current = []
-                currentBytes = 0
+                currentBytes = arrayOverhead
             }
             current.append(element)
             currentBytes += min(size, byteLimit - currentBytes)
