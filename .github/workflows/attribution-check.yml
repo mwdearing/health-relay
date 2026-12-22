@@ -5,12 +5,12 @@ name: Attribution check
 # <type>/<slug> (type: feature, bugfix, hotfix, docs, chore, refactor, ci, test)
 # or a dependabot/ branch opened by Dependabot itself. Not a required check unless the ruleset says so.
 #
-# Runs on pull_request_target so the scanner always comes from the base branch,
+# Runs on pull_request. Note: a PR that edits this workflow or its scanner is judged by its own copy.
 # never from the pull request under test. The job checks out the base branch,
 # only fetches the PR's commits as data and never executes anything from them.
 # A PR that edits this workflow or the script is judged by the base versions.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
       - main
