@@ -7,6 +7,7 @@ carrying the cursor into a temporary database and checks the samples and totals.
 import json
 import sqlite3
 from pathlib import Path
+from typing import cast
 
 from health_bridge.contract import HealthBridgeBatchV1
 from health_bridge.contract.batch_v1 import (
@@ -119,11 +120,11 @@ def test_main_receiver_accepts_steps_observation_cursor(tmp_path: Path) -> None:
 
     assert result is not None
     with sqlite3.connect(db_path) as connection:
-        sample_count = int(
-            connection.execute("select count(*) from samples").fetchone()[0]
+        sample_count = cast(
+            "int", connection.execute("select count(*) from samples").fetchone()[0]
         )
-        total = float(
-            connection.execute("select sum(value) from samples").fetchone()[0]
+        total = cast(
+            "float", connection.execute("select sum(value) from samples").fetchone()[0]
         )
 
     assert sample_count == 2

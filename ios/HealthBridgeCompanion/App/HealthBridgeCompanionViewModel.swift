@@ -4772,6 +4772,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             return deliveryResult.directUpload == nil
                 ? .queued(hasRecords: uploadedRecords)
                 : .accepted(hasRecords: uploadedRecords)
+        } catch FileOutboxClearIntentError.clearInProgress {
+            // A Health data clear started mid-sync. Stop quietly; the next sync starts fresh.
+            statusIsError = false
+            statusMessage = "Sync paused while Health data is being cleared. The next sync starts fresh."
+            return .noPayload
+        } catch DailyProjectionObservationGenerationError.stale {
+            // The outbox was cleared after this sync reserved its order. Stop quietly; nothing is written.
+            statusIsError = false
+            statusMessage = "Sync stopped because Health data was cleared during the sync. The next sync starts fresh."
+            return .noPayload
         } catch {
             noteBackgroundAutomaticSyncFailure(
                 stage: failureStage,

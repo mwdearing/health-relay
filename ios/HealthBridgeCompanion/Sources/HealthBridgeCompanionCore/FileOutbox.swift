@@ -489,6 +489,11 @@ public struct FileOutboxFinalizationRecord: Equatable, Sendable {
     }
 }
 
+/// A daily projection observation was issued under a namespace that no longer matches the outbox (a clear completed).
+public enum DailyProjectionObservationGenerationError: Error, Equatable {
+    case stale
+}
+
 public struct DailyProjectionObservationOrder: Codable, Equatable, Sendable {
     public let namespace: String
     public let sequence: UInt64
@@ -943,6 +948,8 @@ public final class FileOutbox {
     ) throws -> [HealthBridgeBatchV1] {
         stateLock.lock()
         defer { stateLock.unlock() }
+        // Held under stateLock, the same lock as the manifest write below. A clear in progress refuses.
+        try requireUploadAdmission()
         var manifest = try reconciledManifest()
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
@@ -2518,6 +2525,7 @@ public final class FileOutbox {
             throw SequenceError.invalidManifest
         }
         var manifest = try reconciledManifest()
+        try requireObservationNamespaceCurrent(payloads, manifest: manifest)
         var transactions = try loadEnqueueTransactions()
         guard pendingGenerationRetirements.allSatisfy({
             !$0.key.isEmpty && $0.value > 0
@@ -2862,6 +2870,24 @@ public final class FileOutbox {
         try Self.validate(manifest)
         try Self.applySensitiveFileAttributes(to: sequenceURL, fileManager: fileManager)
         return manifest
+    }
+
+    /// Refuses a payload whose daily projection observation was issued under a namespace the outbox no longer holds.
+    /// Called under stateLock from prepareEnqueueTransaction, so the check and the manifest write are atomic.
+    private func requireObservationNamespaceCurrent(_ payloads: [Data], manifest: SequenceManifest) throws {
+        let marker = Data("daily_projection_observation:".utf8)
+        let decoder = JSONDecoder()
+        for payload in payloads where payload.range(of: marker) != nil {
+            guard let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix("daily_projection_observation:") {
+                let observation = try decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                )
+                guard let current = manifest.observationNamespace, observation.namespace == current else {
+                    throw DailyProjectionObservationGenerationError.stale
+                }
+            }
+        }
     }
 
     private func persistManifest(_ manifest: SequenceManifest) throws {

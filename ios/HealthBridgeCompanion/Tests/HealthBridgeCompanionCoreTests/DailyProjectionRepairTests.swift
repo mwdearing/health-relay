@@ -321,16 +321,39 @@ final class DailyProjectionRepairTests: XCTestCase {
         }
     }
 
-    func testResetBetweenObservationReservationAndWriteIsRefused() throws {
+    func testClearInProgressRefusesObservationPrepareAndWritesNothing() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let order = try fixture.outbox.reserveDailyProjectionObservation()
         let raw = try fixture.batch([(fixture.a, 6)])
-        // FileOutbox has no sync-reset API on this branch; simulate the reset by dropping the sequence manifest.
-        try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent(".fifo-sequence"))
+        let manifestBefore = try Data(contentsOf: fixture.directory.appendingPathComponent(".fifo-sequence"))
+        try FileOutbox.beginDestructiveRecovery(directory: fixture.directory)
         XCTAssertThrowsError(try fixture.outbox.prepareProjectionRawBatches(
             [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
             fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
+        )) { error in
+            XCTAssertEqual(error as? FileOutboxClearIntentError, .clearInProgress)
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture.directory.appendingPathComponent(".fifo-sequence")), manifestBefore)
+    }
+
+    func testCompletedClearRefusesObservationEnqueueFromBeforeTheClear() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let order = try fixture.outbox.reserveDailyProjectionObservation()
+        let raw = try fixture.batch([(fixture.a, 6)])
+        let prepared = try fixture.outbox.prepareProjectionRawBatches(
+            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
+            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
+        )
+        let payload = try JSONEncoder().encode(prepared[0])
+        try FileOutbox.beginDestructiveRecovery(directory: fixture.directory)
+        _ = try FileOutbox.completeConfirmedTerminalReset(directory: fixture.directory)
+        XCTAssertThrowsError(try fixture.outbox.enqueueSequence([payload], receiverIdentity: fixture.receiver)) { error in
+            XCTAssertEqual(error as? DailyProjectionObservationGenerationError, .stale)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: fixture.directory.appendingPathComponent(".fifo-sequence").path
         ))
     }
 
