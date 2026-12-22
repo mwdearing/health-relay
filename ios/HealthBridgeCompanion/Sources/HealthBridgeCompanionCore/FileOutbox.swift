@@ -2090,7 +2090,7 @@ public final class FileOutbox {
 
     // MARK: Retirements deferred by quarantined windows
 
-    private static let deferredRetirementFilename = "deferred-retirements.json"
+    private static let deferredRetirementFilename = ".deferred-retirements"
 
     private var deferredRetirementURL: URL {
         directory.appendingPathComponent(Self.deferredRetirementFilename)
@@ -2099,12 +2099,16 @@ public final class FileOutbox {
     /// Peeks the retirements parked for a receiver's lanes. They are applied only when a
     /// later window on that receiver finishes with nothing quarantined.
     func deferredRetirements(receiverIdentity: String) throws -> [String: Int] {
-        try loadDeferredRetirements()[receiverIdentity] ?? [:]
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return try loadDeferredRetirements()[receiverIdentity] ?? [:]
     }
 
     /// Parks retirements from a window that had a rejected entry. Keeps the larger count
     /// per lane, so a repeated save after a crash is idempotent.
     func deferRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard !retirements.isEmpty else { return }
         var lanes = try loadDeferredRetirements()
         var lane = lanes[receiverIdentity] ?? [:]
@@ -2118,6 +2122,8 @@ public final class FileOutbox {
     /// Replaces a receiver's parked retirements with what is still unapplied.
     /// An empty map removes the receiver's entry.
     func setDeferredRetirements(_ retirements: [String: Int], receiverIdentity: String) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         var lanes = try loadDeferredRetirements()
         if retirements.isEmpty {
             guard lanes.removeValue(forKey: receiverIdentity) != nil else { return }

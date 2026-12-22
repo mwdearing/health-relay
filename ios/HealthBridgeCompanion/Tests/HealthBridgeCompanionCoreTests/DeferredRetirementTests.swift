@@ -75,4 +75,28 @@ final class DeferredRetirementTests: XCTestCase {
 
         XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-b"), [:])
     }
+
+    func testParkedStoreIsNotAdoptedAsAnOutboxPayload() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let rejected = try outbox.enqueueSequence(
+            [Data("synthetic-rejected".utf8)],
+            receiverIdentity: "receiver-a",
+            pendingGenerationRetirements: ["steps": 1]
+        )
+        let later = try outbox.enqueueSequence(
+            [Data("synthetic-later".utf8)],
+            receiverIdentity: "receiver-a"
+        )
+
+        _ = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: rejected[0].id,
+            reason: .invalidPayload,
+            statusCode: 422
+        ))
+
+        // The parked store must never count as a pending payload, or it would block the queue.
+        XCTAssertEqual(try outbox.pendingItems().map(\.id), later.map(\.id))
+    }
 }
