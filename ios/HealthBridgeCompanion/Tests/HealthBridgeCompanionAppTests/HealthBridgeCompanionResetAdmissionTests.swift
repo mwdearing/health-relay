@@ -491,7 +491,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         XCTAssertTrue(viewModel.statusIsError)
         XCTAssertEqual(
             viewModel.statusMessage,
-            CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+            "The private queued-upload store could not be opened. Uploads remain blocked."
         )
         XCTAssertEqual(try cursorStore.cursorValue(
             receiverBindingID: receiverBindingID,
