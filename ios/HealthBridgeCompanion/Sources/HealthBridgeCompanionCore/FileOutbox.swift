@@ -2544,7 +2544,9 @@ public final class FileOutbox {
             throw SequenceError.invalidManifest
         }
         var manifest = try reconciledManifest()
+        #if !HEALTH_BRIDGE_MAILBOX_QA
         try requireObservationNamespaceCurrent(payloads, manifest: manifest)
+        #endif
         var transactions = try loadEnqueueTransactions()
         guard pendingGenerationRetirements.allSatisfy({
             !$0.key.isEmpty && $0.value > 0
@@ -2891,8 +2893,10 @@ public final class FileOutbox {
         return manifest
     }
 
+    #if !HEALTH_BRIDGE_MAILBOX_QA
     /// Refuses a payload whose daily projection observation was issued under a namespace the outbox no longer holds.
     /// Called under stateLock from prepareEnqueueTransaction, so the check and the manifest write are atomic.
+    /// Not compiled in the QA target, which does not include GenericQuantitySyncBatchFactory.swift and sends no observations.
     private func requireObservationNamespaceCurrent(_ payloads: [Data], manifest: SequenceManifest) throws {
         let marker = Data("daily_projection_observation:".utf8)
         let decoder = JSONDecoder()
@@ -2908,6 +2912,7 @@ public final class FileOutbox {
             }
         }
     }
+    #endif
 
     private func persistManifest(_ manifest: SequenceManifest) throws {
         try Self.validate(manifest)
