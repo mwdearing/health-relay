@@ -14,5 +14,5 @@ def test_cancelled_background_flush_does_not_overwrite_the_status_line() -> None
     cancel_block = guard[guard.index("guard !Task.isCancelled else {") :]
     assert "if stopOnServerRejection {" in cancel_block
     assert cancel_block.index("if stopOnServerRejection {") < cancel_block.index(
-        "markManualSyncPausedByIOS()"
+        "markManualSyncCancelled()"
     )
