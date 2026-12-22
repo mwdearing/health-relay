@@ -799,7 +799,7 @@ private struct ReceiverSettingsView: View {
                 .controlSize(.large)
             }
             if viewModel.omittedWaveformCount > 0 {
-                Text("\(viewModel.omittedWaveformCount) ECG recording(s) were sent without their waveform because a sample was missing or invalid.")
+                Text("\(viewModel.omittedWaveformCount) ECG recording(s) were sent without their waveform because a sample was missing, invalid, or too large to send.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
