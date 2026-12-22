@@ -15,10 +15,11 @@ def test_only_sync_now_stops_the_flush_on_a_server_rejection() -> None:
     body = _flush_body()
     # The rejection stop is gated by the parameter, so background callers carry on.
     assert "stopOnServerRejection: Bool = false" in body
-    gate = body.index("if stopOnServerRejection,")
+    gate = body.index("if stopOnServerRejection, serverRejection != nil {")
     stop = body.index("return false", gate)
     assert stop - gate < 400
-    assert "CompanionSyncNowCompletion.isServerRejection(" in body[gate:stop]
+    # The rejection is found by scanning every failure, before the gate reads it.
+    assert body.index("CompanionSyncNowCompletion.isServerRejection(") < gate
 
 
 def test_manual_sync_passes_the_stop_flag() -> None:

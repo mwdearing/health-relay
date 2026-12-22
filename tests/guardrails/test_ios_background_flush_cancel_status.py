@@ -16,3 +16,13 @@ def test_cancelled_background_flush_does_not_overwrite_the_status_line() -> None
     assert cancel_block.index("if stopOnServerRejection {") < cancel_block.index(
         "markManualSyncCancelled()"
     )
+
+
+def test_stop_gate_checks_every_failure_for_a_server_rejection() -> None:
+    source = VIEW_MODEL.read_text(encoding="utf-8")
+    start = source.index("private func flushPendingOutbox(")
+    end = source.index("private func", start + 1)
+    body = source[start:end]
+
+    assert "serverRejection = summary.failedDescriptions.first {" in body
+    assert "if stopOnServerRejection, serverRejection != nil {" in body
