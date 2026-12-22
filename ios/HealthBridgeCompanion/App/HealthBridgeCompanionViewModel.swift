@@ -4653,6 +4653,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 now: now,
                 calendar: calendar
             )
+            guard let outbox else {
+                refreshPendingOutboxCount()
+                statusIsError = true
+                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+                return .failed
+            }
             if shouldPersistSharedProgress, let bootstrapStart = queryPlan.bootstrapStartToPersist {
                 failureStage = .store
                 try cursorStore.saveCursorValue(
@@ -4661,12 +4667,6 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     sourceKey: sourceKey,
                     cursorKind: AnchoredStepSyncPolicy.bootstrapStartCursorKind
                 )
-            }
-            guard let outbox else {
-                refreshPendingOutboxCount()
-                statusIsError = true
-                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
-                return .failed
             }
             #if !HEALTH_BRIDGE_MAILBOX_QA
             let observationOrder = try outbox.reserveDailyProjectionObservation()
