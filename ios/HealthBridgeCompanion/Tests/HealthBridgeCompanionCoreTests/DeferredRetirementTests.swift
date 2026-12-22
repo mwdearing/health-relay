@@ -62,7 +62,9 @@ final class DeferredRetirementTests: XCTestCase {
         let outbox = try FileOutbox(directory: directory)
         try outbox.deferRetirements(["steps": 3], receiverIdentity: "receiver-a")
 
-        try outbox.resetSynchronizationState()
+        // The full lane reset lives on the sleep manifest store and removes the parked file
+        // directly; this checks the per-receiver clear that the outbox exposes.
+        try outbox.clearDeferredRetirements(receiverIdentity: "receiver-a")
 
         XCTAssertEqual(try outbox.deferredRetirements(receiverIdentity: "receiver-a"), [:])
     }
