@@ -4663,7 +4663,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 )
             }
             guard let outbox else { throw CompanionPrivateStorageError.outboxUnavailable }
+            #if !HEALTH_BRIDGE_MAILBOX_QA
             let observationOrder = try outbox.reserveDailyProjectionObservation()
+            #endif
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let changes: HealthKitAnchoredStepChanges
@@ -4698,6 +4700,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 changes: changes,
                 generatedAt: now
             )
+            #if HEALTH_BRIDGE_MAILBOX_QA
+            // QA builds keep main's behaviour: pre-projection batches, no observation cursor.
+            let batch = rawBatch
+            #else
             let preparedBatches = try outbox.prepareProjectionRawBatches(
                 [rawBatch], order: observationOrder, receiverBindingID: receiverBindingID,
                 typeCode: "steps",
@@ -4710,6 +4716,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 throw CompanionPrivateStorageError.outboxUnavailable
             }
             let batch = preparedBatches[0]
+            #endif
             let uploadedRecords = !batch.samples.isEmpty
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
@@ -4880,7 +4887,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 receiverBindingID: receiverBindingID, sourceKey: sourceKey, typeCodes: typeCodes
             )
             let start = min(replayStart, repairStart ?? replayStart)
+            #if !HEALTH_BRIDGE_MAILBOX_QA
             let observationOrder = try outbox.reserveDailyProjectionObservation()
+            #endif
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let aggregates: [HealthKitDailyActivityAggregate]
@@ -4918,6 +4927,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "HealthKit returned no daily activity totals for the selected sync window. Nothing sent."
                 return .noPayload
             }
+            #if HEALTH_BRIDGE_MAILBOX_QA
+            // QA builds keep main's behaviour: aggregate totals without observation cursors.
+            let batch = aggregateBatch
+            let coveredRetirements = pendingGenerationRetirements
+            #else
             try outbox.noteProjectionStatisticsWindow(
                 batch: aggregateBatch, order: observationOrder, receiverBindingID: receiverBindingID,
                 typeCodes: typeCodes, start: start, end: end, calendar: calendar
@@ -4939,6 +4953,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             if executionMode == .automatic, coveredRetirements.count < pendingGenerationRetirements.count {
                 backgroundAutomaticSyncUnknownStatistics = true
             }
+            #endif
 
             statusMessage = "Uploading \(batch.samples.count) daily activity total(s) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding

@@ -617,6 +617,8 @@ public final class FileOutbox {
         var projectionIntervals: [String: ProjectionInterval]? = nil
         var projectionRepairs: [String: [ProjectionRepair]]? = nil
         var projectionHistory: [String: Date]? = nil
+        /// Calendar identifier and time zone per observation sequence, kept locally. Not sent to the receiver.
+        var projectionCalendars: [String: String]? = nil
         var projectionCompleted: [String: [ProjectionRepair]]? = nil
 
         static var empty: SequenceManifest {
@@ -1147,7 +1149,20 @@ public final class FileOutbox {
             }
         }
         manifest.projectionRepairs = repairs
+        var calendars = manifest.projectionCalendars ?? [:]
+        calendars[String(order.sequence)] = String(describing: calendar.identifier) + "\n" + calendar.timeZone.identifier
+        manifest.projectionCalendars = calendars
         try persistManifest(manifest)
+    }
+
+    /// Rebuilds the calendar stored with a statistics window. Nil for entries written before the calendar was stored.
+    private static func storedProjectionCalendar(_ stamp: String?) -> Calendar? {
+        guard let stamp else { return nil }
+        let parts = stamp.split(separator: "\n", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let zone = TimeZone(identifier: parts[1]) else { return nil }
+        var calendar = Calendar(identifier: parts[0] == "gregorian" ? .gregorian : Calendar.current.identifier)
+        calendar.timeZone = zone
+        return calendar
     }
 
     private func acknowledgeProjectionPayload(itemID: String, receiverBindingID: String) throws {
@@ -1169,7 +1184,7 @@ public final class FileOutbox {
                   let end = HealthBridgeUTCFormatter.date(from: window.endTime) else { continue }
             let samples = completedProjectionSamples(
                 batch, sourceKey: cursor.sourceKey, typeCode: observation.typeCode,
-                start: start, end: end, calendar: .current
+                start: start, end: end, calendar: Self.storedProjectionCalendar(manifest.projectionCalendars?[String(observation.sequence)]) ?? .current
             )
             let key = receiverBindingID + "\n" + cursor.sourceKey + "\n" + observation.typeCode
             repairs[key] = subtractProjectionCoverage(repairs[key] ?? [], samples: samples, sequence: observation.sequence)

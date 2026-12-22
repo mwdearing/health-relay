@@ -620,7 +620,9 @@ def _delete(
         )
         admitted = True
     _remember(connection, owner, fingerprint)
-    return admitted or not codes
+    # A deletion without an observation cannot be ordered against the projection, so the
+    # raw deletion still applies. Stale observation-bearing deletions are refused.
+    return admitted or not codes or not scoped
 
 
 def prepare_batch(

@@ -11,6 +11,7 @@ from typing import cast
 
 from health_bridge.contract import HealthBridgeBatchV1
 from health_bridge.contract.batch_v1 import (
+    DeletedRecord,
     HealthType,
     Sample,
     Source,
@@ -242,3 +243,74 @@ def test_main_receiver_accepts_empty_observation_without_touching_daily_total(
         rows = connection.execute("select value from samples").fetchall()
 
     assert rows == [(800.0,)]
+
+
+_PROBE_ID_1 = "hk-step-sample-00000000-0000-4000-8000-000000000001"
+_PROBE_ID_2 = "hk-step-sample-00000000-0000-4000-8000-000000000002"
+
+
+def _renamed_steps_batch() -> HealthBridgeBatchV1:
+    batch = _steps_batch()
+    names = {
+        "synthetic-probe-steps-1": _PROBE_ID_1,
+        "synthetic-probe-steps-2": _PROBE_ID_2,
+    }
+    samples = tuple(
+        sample.model_copy(update={"client_record_id": names[sample.client_record_id]})
+        for sample in batch.samples
+    )
+    observation = cast(
+        "dict[str, object]", json.loads(batch.sync.cursors[0].cursor_value)
+    )
+    raw_intervals = cast("list[dict[str, str]]", observation["raw_intervals"])
+    observation["raw_intervals"] = [
+        {**interval, "client_record_id": names[interval["client_record_id"]]}
+        for interval in raw_intervals
+    ]
+    cursor = SyncCursor(
+        source_key=SOURCE_KEY,
+        cursor_kind=batch.sync.cursors[0].cursor_kind,
+        cursor_value=json.dumps(observation, sort_keys=True),
+    )
+    return batch.model_copy(
+        update={
+            "samples": samples,
+            "sync": SyncContext(sync_window=batch.sync.sync_window, cursors=(cursor,)),
+        }
+    )
+
+
+def test_plain_delete_of_a_sample_sent_with_an_observation_is_applied(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "plain-delete.sqlite"
+    sent = _renamed_steps_batch()
+    _ = ingest_batch(db_path, sent, "Synthetic Phone")
+    deletion = sent.model_copy(
+        update={
+            "samples": (),
+            "sync": SyncContext(sync_window=sent.sync.sync_window, cursors=()),
+            "deleted_records": (
+                DeletedRecord(
+                    record_family="sample",
+                    source_key=SOURCE_KEY,
+                    client_record_id=_PROBE_ID_1,
+                    deleted_at="2026-07-18T23:05:00Z",
+                ),
+            ),
+        }
+    )
+    _ = ingest_batch(db_path, deletion, "Synthetic Phone")
+    with sqlite3.connect(db_path) as connection:
+        tombstone_row = cast(
+            "tuple[int]",
+            connection.execute("select count(*) from deleted_records").fetchone(),
+        )
+        total_row = cast(
+            "tuple[float]",
+            connection.execute("select sum(value) from samples").fetchone(),
+        )
+    tombstones = tombstone_row[0]
+    total = total_row[0]
+    assert tombstones == 1
+    assert total == 300.0

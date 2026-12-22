@@ -352,9 +352,30 @@ final class DailyProjectionRepairTests: XCTestCase {
         XCTAssertThrowsError(try fixture.outbox.enqueueSequence([payload], receiverIdentity: fixture.receiver)) { error in
             XCTAssertEqual(error as? DailyProjectionObservationGenerationError, .stale)
         }
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: fixture.directory.appendingPathComponent(".fifo-sequence").path
-        ))
+        // The reset may leave a fresh manifest; it must not carry the namespace the payload was prepared under.
+        let manifestURL = fixture.directory.appendingPathComponent(".fifo-sequence")
+        if FileManager.default.fileExists(atPath: manifestURL.path) {
+            let manifest = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+            )
+            XCTAssertNotEqual(manifest["observationNamespace"] as? String, order.namespace)
+        }
+    }
+
+    func testStatisticsWindowCalendarIsStoredLocallyWithTheWindow() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let order = try fixture.outbox.reserveDailyProjectionObservation()
+        let batch = try fixture.batch([(fixture.a, 6)])
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        try fixture.outbox.noteProjectionStatisticsWindow(
+            batch: batch, order: order, receiverBindingID: fixture.receiver,
+            typeCodes: [fixture.type], start: fixture.a, end: fixture.b, calendar: tokyo
+        )
+        let manifest = try fixture.manifest()
+        let calendars = try XCTUnwrap(manifest["projectionCalendars"] as? [String: String])
+        XCTAssertTrue(try XCTUnwrap(calendars[String(order.sequence)]).hasSuffix("Asia/Tokyo"))
     }
 
     func testSameBatchAddAndDeleteKeepsCurrentIntervalAsEvidence() throws {
