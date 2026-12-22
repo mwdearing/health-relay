@@ -1,7 +1,7 @@
 """Receiver accepts the daily projection observation cursor from the Swift app.
 
-Synthetic data only. Ingests steps and daily-aggregate batches carrying the
-cursor into a temporary database and checks the samples and the daily total.
+Synthetic data only. Ingests steps, daily-aggregate and empty observation batches
+carrying the cursor into a temporary database and checks the samples and totals.
 """
 
 import json
@@ -185,6 +185,25 @@ def _daily_batch() -> HealthBridgeBatchV1:
 def test_main_receiver_accepts_daily_aggregate_observation(tmp_path: Path) -> None:
     db_path = tmp_path / "probe-daily.sqlite"
     ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
+
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute("select value from samples").fetchall()
+
+    assert rows == [(800.0,)]
+
+
+def _empty_observation_batch() -> HealthBridgeBatchV1:
+    base = _steps_batch()
+    return base.model_copy(update={"samples": ()})
+
+
+def test_main_receiver_accepts_empty_observation_without_touching_daily_total(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "probe-empty.sqlite"
+    ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
+    ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
+    ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
 
     with sqlite3.connect(db_path) as connection:
         rows = connection.execute("select value from samples").fetchall()
