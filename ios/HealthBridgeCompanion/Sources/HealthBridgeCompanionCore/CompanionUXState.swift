@@ -437,6 +437,10 @@ public enum CompanionPrimaryStatusMessage {
             }
             return "Disconnected"
         }
+        // Only the explicit Swift cancellation domain means iOS paused us, not a bare word match.
+        if message.contains("domain=swift.cancellationerror") {
+            return CompanionSyncNowCompletion.pausedByIOSMessage
+        }
         if isError {
             if message.contains("healthkit") || message.contains("apple health") {
                 let category = syncCategory(from: message)
