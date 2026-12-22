@@ -1367,11 +1367,10 @@ public final class FileOutbox {
             throw error
         }
         _ = try reconciledManifest()
-        // Callers use this outcome only for its cursor checkpoint and counts. None looks the
-        // record up by ID. For a duplicate, `record.itemID` is the rejected item's ID, which is
-        // not the stored record's ID; the stored copy keeps the first item's ID for the same bytes.
+        // A duplicate returns the stored record, so the outcome always names an entry that
+        // quarantinedItems() returns. Callers use the outcome for its cursor checkpoint and counts.
         return FileOutboxQuarantineOutcome(
-            record: record,
+            record: duplicate ?? record,
             cursorCheckpoint: droppedCheckpoint
         )
     }

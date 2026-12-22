@@ -18,9 +18,6 @@ final class EnqueueJournalCompatibilityTests: XCTestCase {
             to: directory.appendingPathComponent(id).appendingPathExtension("json")
         )
         try Data(
-            #"{"entries":[{"id":"00000000000000000001-old","receiverIdentity":"receiver-a","sequence":1}],"nextSequence":2,"version":3}"#.utf8
-        ).write(to: directory.appendingPathComponent(".fifo-sequence"))
-        try Data(
             #"{"transactions":[{"cursorCheckpoint":{"cursorKind":"heart-anchor","cursorValue":"v1","receiverIdentity":"receiver-a","sourceKey":"synthetic-source"},"entries":[{"id":"00000000000000000001-old","receiverIdentity":"receiver-a","sequence":1}]}],"version":2}"#.utf8
         ).write(to: directory.appendingPathComponent(".enqueue-transaction"))
 
