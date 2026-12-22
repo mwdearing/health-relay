@@ -1196,6 +1196,7 @@ private struct PairingDestinationReviewView: View {
                             .foregroundStyle(.relaySecondaryText)
                         Text(destination.receiverAuthority)
                             .font(.body.monospaced())
+                            .accessibilityLabel("Receiver destination, \(destination.receiverAuthority)")
                             .accessibilityHint("Canonical server host and non-default port")
                     }
                     Label(

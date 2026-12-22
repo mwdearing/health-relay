@@ -115,7 +115,7 @@ If no suitable private route exists, the agent must stop and present the infrast
 
 Use this route only for development, evaluation, or a deliberate same-LAN installation. Sync stops whenever the iPhone leaves that LAN. The phone-facing connection is plain HTTP, so health payloads and the device credential are visible to that LAN while in transit. Use only a trusted, isolated network; never forward receiver port `8765` from the router to the public internet.
 
-The app's transport policy allows plain HTTP only to an IP address, a single-label name (no dots), or a Bonjour `.local` name. Plain HTTP to any other hostname, such as `receiver.lan`, `nas.home.arpa`, or a Tailscale MagicDNS `*.ts.net` name, is blocked by iOS and pairing fails even though the same URL loads in Safari. Use an IP address or `.local` name here, or use HTTPS (Route A or B) for qualified names.
+The app's transport policy allows plain HTTP only to a private LAN IP address, a single-label name (no dots), or a Bonjour `.local` name. Plain HTTP to any other hostname, such as `receiver.lan`, `nas.home.arpa`, or a Tailscale MagicDNS `*.ts.net` name, is blocked by iOS and pairing fails even though the same URL loads in Safari. Use a private LAN IP address or `.local` name here, or use HTTPS (Route A or B) for qualified names.
 
 Set `HEALTH_BRIDGE_LAN_HOST` to the receiver's private IP address or a `.local` Bonjour name. On macOS, a Bonjour hostname can be derived without inventing a sample endpoint:
 

@@ -434,7 +434,7 @@ final class CompanionUXStateTests: XCTestCase {
 
         XCTAssertEqual(
             status,
-            "This build only allows unencrypted HTTP to IP addresses, single-label names or .local names (NSURLErrorDomain -1022). Use an HTTPS receiver URL or the receiver's IP address, then retry."
+            "This build only allows unencrypted HTTP to private LAN IP addresses, single-label names or .local names (NSURLErrorDomain -1022). Use an HTTPS receiver URL or the receiver's private LAN IP address, then retry."
         )
         XCTAssertFalse(status.contains("Local Network"))
         XCTAssertTrue(pairing.message.contains("HTTPS"))

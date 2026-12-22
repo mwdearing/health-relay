@@ -32,7 +32,10 @@ def test_destination_review_does_not_replace_the_spoken_receiver_host() -> None:
     view = source.split("private struct PairingDestinationReviewView", 1)[1]
     view = view.split("\n}\n", 1)[0]
     chain = view.split("Text(destination.receiverAuthority)", 1)[1].split("}", 1)[0]
-    assert ".accessibilityLabel(" not in chain
+    assert (
+        '.accessibilityLabel("Receiver destination, \\(destination.receiverAuthority)")'
+        in chain
+    )
     assert "ScrollView {" in view
 
 
@@ -47,12 +50,11 @@ def test_disk_space_apis_are_declared_in_the_privacy_manifest_or_absent() -> Non
         for path in root.rglob("*.swift")
         for match in DISK_SPACE_SYMBOLS.finditer(path.read_text(encoding="utf-8"))
     ]
-    if "NSPrivacyAccessedAPICategoryDiskSpace" not in declared:
-        # Undeclared disk-space use is a privacy-manifest gap.
-        assert offenders == []
-    else:
-        # A declared category with no disk-space call is an unneeded declaration.
-        assert offenders, "DiskSpace category is declared but no disk-space API is used"
+    declared_disk_space = "NSPrivacyAccessedAPICategoryDiskSpace" in declared
+    # The declaration and the code must agree: used APIs need it, unused ones must not.
+    assert declared_disk_space == bool(offenders), (
+        f"DiskSpace declared={declared_disk_space}, disk-space uses={offenders}"
+    )
 
 
 def test_unused_icloud_key_value_store_entitlement_is_not_granted() -> None:

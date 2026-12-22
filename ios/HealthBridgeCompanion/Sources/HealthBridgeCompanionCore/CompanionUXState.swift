@@ -371,7 +371,7 @@ public enum CompanionPrimaryStatusMessage {
         }
         if isAppTransportSecurityFailure(message) {
             let diagnostic = diagnosticCode(from: trimmed)
-            return "\(appTransportSecurityMessagePrefix)\(diagnostic). Use an HTTPS receiver URL or the receiver's IP address, then retry."
+            return "\(appTransportSecurityMessagePrefix)\(diagnostic). Use an HTTPS receiver URL or the receiver's private LAN IP address, then retry."
         }
         if isLocalNetworkPairingFailure(message) {
             let diagnostic = diagnosticCode(from: trimmed)
@@ -505,7 +505,7 @@ public enum CompanionPrimaryStatusMessage {
     }
 
     static let appTransportSecurityMessagePrefix =
-        "This build only allows unencrypted HTTP to IP addresses, single-label names or .local names"
+        "This build only allows unencrypted HTTP to private LAN IP addresses, single-label names or .local names"
 
     /// NSURLErrorAppTransportSecurityRequiresSecureConnection (-1022): plain HTTP to a
     /// qualified hostname, which is not a reachability problem.
@@ -574,7 +574,7 @@ public struct CompanionPairingFailurePresentationState: Equatable, Sendable {
             isError: true
         )
         if sanitized.hasPrefix(CompanionPrimaryStatusMessage.appTransportSecurityMessagePrefix) {
-            message = "Pairing is blocked because this build only allows unencrypted HTTP to IP addresses, single-label names or .local names. Use an HTTPS receiver URL or the receiver's IP address, then retry."
+            message = "Pairing is blocked because this build only allows unencrypted HTTP to private LAN IP addresses, single-label names or .local names. Use an HTTPS receiver URL or the receiver's private LAN IP address, then retry."
         } else if sanitized.hasPrefix("Pairing could not reach your server")
             || sanitized.hasPrefix("Sync failed: your server is not reachable")
         {
