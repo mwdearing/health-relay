@@ -1081,7 +1081,8 @@ public final class FileOutbox {
 
     public func projectionRetirementsCovered(
         _ retirements: [String: Int], batch: HealthBridgeBatchV1,
-        order: DailyProjectionObservationOrder, receiverBindingID: String
+        order: DailyProjectionObservationOrder, receiverBindingID: String,
+        calendar: Calendar = .current
     ) throws -> [String: Int] {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1091,7 +1092,7 @@ public final class FileOutbox {
             guard let start = HealthBridgeUTCFormatter.date(from: batch.exportWindow.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: batch.exportWindow.endTime) else { return false }
             let samples = completedProjectionSamples(
-                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: .current
+                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: calendar
             )
             let key = receiverBindingID + "\n" + source + "\n" + type
             return !samples.isEmpty && subtractProjectionCoverage(

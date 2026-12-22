@@ -4934,7 +4934,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             }
             let coveredRetirements = try outbox.projectionRetirementsCovered(
                 pendingGenerationRetirements, batch: batch, order: observationOrder,
-                receiverBindingID: receiverBindingID
+                receiverBindingID: receiverBindingID, calendar: calendar
             )
             if executionMode == .automatic, coveredRetirements.count < pendingGenerationRetirements.count {
                 backgroundAutomaticSyncUnknownStatistics = true
