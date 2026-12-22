@@ -428,7 +428,10 @@ public enum CompanionPrimaryStatusMessage {
         let body = lowercasedMessage.components(separatedBy: " | domain=").first ?? lowercasedMessage
         if let match = ReceiverPairingBundleError.allCases.first(where: {
             let description = ($0.errorDescription ?? "").lowercased()
-            return !description.isEmpty && body.contains(description)
+            // Exact match on the whole message or on its tail after ": ", so one
+            // description that happens to appear inside another cannot match.
+            guard !description.isEmpty else { return false }
+            return body == description || body.hasSuffix(": " + description)
         }) {
             return match.userMessage
         }
