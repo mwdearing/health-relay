@@ -4662,6 +4662,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     cursorKind: AnchoredStepSyncPolicy.bootstrapStartCursorKind
                 )
             }
+            guard let outbox else { throw CompanionPrivateStorageError.outboxUnavailable }
+            let observationOrder = try outbox.reserveDailyProjectionObservation()
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let changes: HealthKitAnchoredStepChanges
@@ -4692,10 +4694,17 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "HealthKit step anchor is unchanged. Nothing sent."
                 return .noPayload
             }
-            let batch = StepCountSyncBatchFactory.makeAnchoredStepBatch(
+            let rawBatch = StepCountSyncBatchFactory.makeAnchoredStepBatch(
                 changes: changes,
                 generatedAt: now
             )
+            let batch = try outbox.prepareProjectionRawBatches(
+                [rawBatch], order: observationOrder, receiverBindingID: receiverBindingID,
+                typeCode: "steps",
+                fallbackStart: healthHistoryDepthStore.historyDepth.lowerBoundDate(now: now)
+                    ?? queryPlan.queryStart ?? changes.windowStart,
+                end: now, calendar: .current
+            )[0]
             let uploadedRecords = !batch.samples.isEmpty
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
