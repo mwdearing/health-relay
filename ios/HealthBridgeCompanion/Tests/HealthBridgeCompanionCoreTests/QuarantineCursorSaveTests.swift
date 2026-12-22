@@ -1,6 +1,14 @@
 import XCTest
 @testable import HealthBridgeCompanionCore
 
+private func quarantineCursorSaveDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("HealthBridgeQuarantineCursorSaveTests")
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
+
 private final class FailingSyncCursorStore: SyncCursorStoring {
     struct SaveFailed: Error {}
     private(set) var saveAttempts = 0
@@ -22,7 +30,7 @@ private final class FailingSyncCursorStore: SyncCursorStoring {
 
 final class QuarantineCursorSaveTests: XCTestCase {
     func testFailedCursorSaveAfterQuarantineSurfacesAndKeepsTheDroppedWindowQuarantined() throws {
-        let directory = temporaryDirectory()
+        let directory = try quarantineCursorSaveDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = try FileOutbox(directory: directory)
         let checkpoint = FileOutboxCursorCheckpoint(
@@ -36,11 +44,12 @@ final class QuarantineCursorSaveTests: XCTestCase {
             receiverIdentity: "receiver-a",
             cursorCheckpoint: checkpoint
         )
-        let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+        let quarantined: FileOutboxQuarantineOutcome? = try outbox.quarantineItemReturningCheckpoint(
             id: items[0].id,
-            reason: .invalidPayload,
+            reason: PermanentUploadRejection.invalidPayload,
             statusCode: 422
-        ))
+        )
+        let outcome = try XCTUnwrap(quarantined)
         let store = FailingSyncCursorStore()
         let finalizer = OutboxDeliveryCursorFinalizer(outbox: outbox, cursorStore: store)
 
@@ -51,7 +60,9 @@ final class QuarantineCursorSaveTests: XCTestCase {
 
         XCTAssertEqual(store.saveAttempts, 1)
         // The window is quarantined and off the queue; the failed save does not put it back.
-        XCTAssertEqual(try outbox.quarantinedItems().map(\.itemID), [items[0].id])
-        XCTAssertTrue(try outbox.pendingItems().isEmpty)
+        let quarantinedIDs = try outbox.quarantinedItems().map { $0.itemID }
+        XCTAssertEqual(quarantinedIDs, [items[0].id])
+        let pendingItems = try outbox.pendingItems()
+        XCTAssertTrue(pendingItems.isEmpty)
     }
 }
