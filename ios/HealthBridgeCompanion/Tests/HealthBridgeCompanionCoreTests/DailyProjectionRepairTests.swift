@@ -44,6 +44,23 @@ final class DailyProjectionRepairTests: XCTestCase {
         XCTAssertNil(try fixture.repairStart(), "Equal-order unknown cannot replace an ACKed completed observation.")
     }
 
+    func testOnlyACKedCompletedZeroBecomesKnownNotBlankIncompleteOpenOrUnacceptedDays() throws {
+        for mode in ["zero", "blank", "incomplete", "open", "unaccepted"] {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let values: [(Date, Double)] = mode == "blank" ? [(fixture.a, 6)] : [(fixture.a, 6), (fixture.b, 0)]
+            let seed = try fixture.queue(
+                values, end: mode == "open" ? fixture.b.addingTimeInterval(3600) : fixture.end,
+                incompleteDay: mode == "incomplete" ? fixture.b : nil
+            )
+            if mode != "unaccepted" { try fixture.accept(seed) }
+            let order = try fixture.outbox.reserveDailyProjectionObservation()
+            let batch = try fixture.batch([(fixture.a, 7)])
+            try fixture.note(batch, order: order)
+            XCTAssertEqual(try fixture.repairStart(), mode == "zero" ? fixture.b : nil, mode)
+        }
+    }
+
     func testCompletedEvidenceIsIsolatedByReceiverSourceTypeAndCompletedWindow() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -75,6 +92,25 @@ final class DailyProjectionRepairTests: XCTestCase {
         let partial = try fixture.queue([(fixture.a, 7)])
         try fixture.accept(partial)
         XCTAssertEqual(try fixture.repairStart(), fixture.b)
+    }
+
+    func testIncompleteOrOpenReplacementCannotRetireMissingCompletedDayBeforeRealNewZeroACK() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.accept(fixture.queue([(fixture.a, 6), (fixture.b, 6)]))
+        let incomplete = try fixture.queue([(fixture.a, 7), (fixture.b, 0)], incompleteDay: fixture.b)
+        XCTAssertTrue(incomplete.retirements.isEmpty)
+        try fixture.accept(incomplete)
+        XCTAssertEqual(try fixture.repairStart(), fixture.b)
+        let open = try fixture.queue([(fixture.a, 7), (fixture.b, 0)], end: fixture.b.addingTimeInterval(3600))
+        XCTAssertTrue(open.retirements.isEmpty)
+        try fixture.accept(open)
+        XCTAssertEqual(try fixture.repairStart(), fixture.b)
+        let zero = try fixture.queue([(fixture.b, 0)], start: fixture.b)
+        XCTAssertEqual(zero.retirements, [fixture.type: 1])
+        XCTAssertEqual(try fixture.repairStart(), fixture.b)
+        try fixture.accept(zero)
+        XCTAssertNil(try fixture.repairStart())
     }
 
     func testLegacyOptionalFieldAbsencePreservesActualFIFOReservationAndRepairs() throws {
@@ -110,6 +146,54 @@ final class DailyProjectionRepairTests: XCTestCase {
         try historyOnly.reopen()
         try historyOnly.accept(historyOnly.queue([(historyOnly.a, 7)]))
         XCTAssertNil(try historyOnly.repairStart(), "A legacy history floor cannot prove that B was completed.")
+    }
+
+    func testDSTMissingDayUsesExactBoundariesDeduplicatesAndKeepsFullUInt64Fences() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.outbox.reserveDailyProjectionObservation()
+        var manifest = try fixture.manifest()
+        manifest["nextSequence"] = NSNumber(value: UInt64.max - 8)
+        try fixture.writeManifest(manifest)
+        try fixture.reopen()
+        let seed = try fixture.queue([(fixture.a, 6), (fixture.b, 0)])
+        XCTAssertEqual(seed.order.sequence, UInt64.max - 8)
+        try fixture.accept(seed)
+        let partial = try fixture.queue([(fixture.a, 7)])
+        try fixture.note(try fixture.batch([(fixture.a, 7)]), order: partial.order)
+        try fixture.accept(partial)
+        let key = fixture.receiver + "\n" + fixture.source.sourceKey + "\n" + fixture.type
+        let repairs = try XCTUnwrap((try fixture.manifest()["projectionRepairs"] as? [String: [[String: Any]]])?[key])
+        XCTAssertEqual(repairs.count, 1)
+        let repair = try XCTUnwrap(repairs.first)
+        let start = try XCTUnwrap(repair["start"] as? Double)
+        let end = try XCTUnwrap(repair["end"] as? Double)
+        XCTAssertEqual(Date(timeIntervalSinceReferenceDate: start), fixture.b)
+        XCTAssertEqual(Date(timeIntervalSinceReferenceDate: end), fixture.end)
+        XCTAssertEqual(end - start, 23 * 3600)
+        XCTAssertEqual((repair["sequence"] as? NSNumber)?.uint64Value, partial.order.sequence)
+        let recovered = try fixture.queue([(fixture.b, 9)], start: fixture.b)
+        try fixture.accept(recovered)
+        XCTAssertNil(try fixture.repairStart())
+        XCTAssertEqual(try fixture.outbox.reserveDailyProjectionObservation().sequence, UInt64.max - 2)
+        XCTAssertEqual(try fixture.outbox.reserveDailyProjectionObservation().sequence, UInt64.max - 1)
+        XCTAssertThrowsError(try fixture.outbox.reserveDailyProjectionObservation())
+    }
+
+    func testAllEmptyUnknownWindowRemainsConservativeWithoutInventingKnownDays() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.noteEmpty(start: fixture.a, end: fixture.end)
+        XCTAssertEqual(try fixture.repairStart(), fixture.a)
+        try fixture.reopen()
+        XCTAssertEqual(try fixture.repairStart(), fixture.a)
+        let aOnly = try fixture.queue([(fixture.a, 6)])
+        try fixture.accept(aOnly)
+        XCTAssertEqual(try fixture.repairStart(), fixture.b)
+        let bOnly = try fixture.queue([(fixture.b, 0)], start: fixture.b)
+        XCTAssertEqual(try fixture.repairStart(), fixture.b)
+        try fixture.accept(bOnly)
+        XCTAssertNil(try fixture.repairStart())
     }
 
     private final class Fixture {
