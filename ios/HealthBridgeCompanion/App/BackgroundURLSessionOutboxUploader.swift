@@ -2,6 +2,11 @@
 import Foundation
 import UIKit
 
+/// Thrown when a permanent rejection arrives with no receiver binding. The item stays queued.
+private enum BackgroundQuarantineError: Error {
+    case receiverBindingMissing
+}
+
 private final class BackgroundCompletionHandlerBox: @unchecked Sendable {
     private let completionHandler: () -> Void
 
@@ -1020,12 +1025,18 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .accepted)
                 },
                 quarantine: { itemID, rejection, statusCode in
+                    // Read the binding before quarantining. Without it the cursor checkpoint
+                    // could not be applied, so refuse here: the throw keeps ownership durable
+                    // and the window is retried on a later launch.
+                    guard let bindingID = settingsStore.receiverBindingID else {
+                        throw BackgroundQuarantineError.receiverBindingMissing
+                    }
                     let outcome = try outbox.quarantineItemReturningCheckpoint(
                         id: itemID,
                         reason: rejection,
                         statusCode: statusCode
                     )
-                    if let outcome, let bindingID = settingsStore.receiverBindingID {
+                    if let outcome {
                         try self.directCursorFinalizer(outbox: outbox).completeAfterQuarantine(
                             outcome,
                             receiverBindingID: bindingID
