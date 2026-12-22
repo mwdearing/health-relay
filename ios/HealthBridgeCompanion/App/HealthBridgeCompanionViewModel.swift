@@ -7234,7 +7234,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
 
     private func describe(_ error: Error) -> String {
         if error is CancellationError {
-            return CompanionSyncNowCompletion.pausedByIOSMessage
+            // Only the caller knows whether iOS stopped the work (Task.isCancelled there), so a bare
+            // CancellationError gets neutral copy instead of the iOS pause message.
+            return "Sync was cancelled before it finished."
         }
         if let preflightError = error as? ReceiverPairingPreflightError {
             switch preflightError {

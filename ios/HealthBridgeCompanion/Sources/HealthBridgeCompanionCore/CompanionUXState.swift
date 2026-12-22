@@ -223,8 +223,13 @@ public enum CompanionSyncNowCompletion {
 
     /// True when a delivery failure description carries an HTTP status from the receiver, so the
     /// server was reached and refused the upload. A transport failure has no such status.
+    /// A permanent server rejection is an HTTP 4xx other than 408 and 429, which are retryable.
+    /// A 5xx or a transient 429/408 leaves the uploads queued.
     public static func isServerRejection(_ failureDescription: String) -> Bool {
-        failureDescription.contains("code=http_")
+        guard let range = failureDescription.range(of: "code=http_") else { return false }
+        let digits = failureDescription[range.upperBound...].prefix(3)
+        guard digits.count == 3, let status = Int(digits) else { return false }
+        return (400...499).contains(status) && status != 408 && status != 429
     }
 
     public static func summary(
@@ -316,7 +321,7 @@ public enum CompanionPrimaryStatusMessage {
             return copy
         }
         // iOS ended background time: not a failure, and never pairing related.
-        if message.contains("ios stopped background time") || message.contains("cancellationerror") {
+        if message.contains("ios stopped background time") {
             return CompanionSyncNowCompletion.pausedByIOSMessage
         }
         if message.contains("sync complete") {
