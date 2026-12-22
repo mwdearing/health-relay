@@ -202,18 +202,21 @@ def repair_private_file_mode(path: Path, *, optional_sidecar: bool = False) -> N
     fd = _open_existing_private_file(path, writable=False)
     try:
         entry = os.fstat(fd)
-        if (
+        unlinked = (
             optional_sidecar
             and entry.st_nlink == 0
             and stat.S_ISREG(entry.st_mode)
             and (not hasattr(os, "getuid") or entry.st_uid == os.getuid())
-        ):
-            _ = path.lstat()
-            msg = f"optional sidecar was unlinked: {path}"
-            raise FileNotFoundError(msg)
-        apply_private_file_mode(fd, path)
+        )
+        if not unlinked:
+            apply_private_file_mode(fd, path)
+            return
     finally:
         os.close(fd)
+    # The opened inode was unlinked after the existence check. A missing path
+    # raises FileNotFoundError (caller skips it); a replacement at the same path
+    # is repaired on its own inode instead of being skipped.
+    repair_private_file_mode(path)
 
 
 def ensure_private_file(path: Path) -> tuple[int, int]:

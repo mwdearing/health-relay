@@ -159,7 +159,10 @@ def test_newer_populated_projection_controls_remain_useful(
     assert _total(db) == value
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 @pytest.mark.parametrize("known", [True, False])
 def test_raw_deletion_withholds_current_total_without_destroying_observation(
     tmp_path: Path,
@@ -177,7 +180,10 @@ def test_raw_deletion_withholds_current_total_without_destroying_observation(
     assert _total(db) is None, "raw deletion left an affected projection current"
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 def test_raw_correction_invalidates_old_and_new_days_but_not_another_source(
     tmp_path: Path,
 ) -> None:
@@ -261,7 +267,10 @@ def test_late_raw_change_cannot_undo_newer_raw_and_daily_observations(
     assert [point.value for point in raw] == [4.0]
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 def test_empty_statistics_window_cannot_restore_a_deleted_day(tmp_path: Path) -> None:
     # Given: a raw deletion invalidated the previous positive projection.
     db = tmp_path / "synthetic.sqlite"
@@ -293,7 +302,10 @@ def test_identical_unordered_replay_does_not_reinvalidate_after_reaggregation(
     assert len(get_timeseries(db, ("steps",), START, END).points) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 @pytest.mark.parametrize("surface", ["cli", "stdio"])
 def test_real_consumers_stop_advertising_invalid_total(
     tmp_path: Path,
