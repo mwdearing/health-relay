@@ -6925,10 +6925,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     ) {
                         // Move the lane cursor past the rejected window so the next sync does
                         // not rebuild and re-reject the same bytes. No upload proof is recorded.
-                        try? cursorFinalizer.completeAfterQuarantine(
-                            outcome,
-                            receiverBindingID: receiverIdentity
-                        )
+                        // The item is quarantined either way, so the loop keeps going. A cursor
+                        // failure is surfaced as a failure description, not swallowed.
+                        do {
+                            try cursorFinalizer.completeAfterQuarantine(
+                                outcome,
+                                receiverBindingID: receiverIdentity
+                            )
+                        } catch {
+                            failedDescriptions.append(describe(error))
+                        }
                         outbox.noteDiagnosticDelivery(itemID: item.id, outcome: .rejected)
                         quarantinedCount += 1
                         noteQuarantinedUpload(rejection, statusCode: statusCode)
