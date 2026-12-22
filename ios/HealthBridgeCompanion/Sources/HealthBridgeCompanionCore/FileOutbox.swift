@@ -1330,7 +1330,8 @@ public final class FileOutbox {
         // treat the transaction as incomplete and delete its remaining payloads.
         // Only the rejected entry leaves its transaction. Siblings stay queued, and the cursor
         // checkpoint is released only when the transaction has no entries left.
-        var transactions = try loadEnqueueTransactions()
+        let transactionsBeforeDrop = try loadEnqueueTransactions()
+        var transactions = transactionsBeforeDrop
         var droppedCheckpoint: FileOutboxCursorCheckpoint?
         if let index = transactions.firstIndex(where: { $0.entries.contains { $0.id == id } }) {
             let transaction = transactions[index]
@@ -1351,13 +1352,19 @@ public final class FileOutbox {
             try persistEnqueueTransactions(transactions)
         }
 
-        if duplicate != nil {
-            try removeIfExists(item.fileURL)
-        } else {
-            let destinationURL = quarantinedPayloadURL(for: id)
-            try removeIfExists(destinationURL)
-            try fileManager.moveItem(at: item.fileURL, to: destinationURL)
-            try Self.applySensitiveFileAttributes(to: destinationURL, fileManager: fileManager)
+        do {
+            if duplicate != nil {
+                try removeIfExists(item.fileURL)
+            } else {
+                let destinationURL = quarantinedPayloadURL(for: id)
+                try removeIfExists(destinationURL)
+                try fileManager.moveItem(at: item.fileURL, to: destinationURL)
+                try Self.applySensitiveFileAttributes(to: destinationURL, fileManager: fileManager)
+            }
+        } catch {
+            // Put the transaction back so siblings are not orphaned if the payload move fails.
+            try? persistEnqueueTransactions(transactionsBeforeDrop)
+            throw error
         }
         _ = try reconciledManifest()
         // Callers use this outcome only for its cursor checkpoint and counts. None looks the
