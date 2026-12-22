@@ -2972,7 +2972,12 @@ public final class FileSleepSyncManifestStore: SleepSyncManifestStoring {
             try fileManager.removeItem(at: pendingTransitionFileURL)
         }
         // A full lane reset drops retirements parked by rejected windows as well.
-        try removeIfExists(deferredRetirementURL)
+        // This store is not the outbox, so it names the parked-retirement file itself.
+        let deferredRetirementURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(".deferred-retirements")
+        if fileManager.fileExists(atPath: deferredRetirementURL.path) {
+            try fileManager.removeItem(at: deferredRetirementURL)
+        }
     }
 
     private static func applySensitiveFileAttributes(
