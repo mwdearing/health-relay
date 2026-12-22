@@ -181,13 +181,79 @@ final class UploadQuarantineTests: XCTestCase {
         )
         XCTAssertEqual(try outbox.pendingCursorCheckpoint(), checkpoint)
 
-        _ = try outbox.quarantineItem(id: items[0].id, reason: .invalidPayload, statusCode: 422)
+        let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: items[0].id,
+            reason: .invalidPayload,
+            statusCode: 422
+        ))
 
-        // The cursor must not advance past data the receiver never accepted.
-        XCTAssertNil(try outbox.pendingCursorCheckpoint())
+        // The sibling is still queued, so the cursor stays held until it is delivered.
+        XCTAssertNil(outcome.cursorCheckpoint)
+        XCTAssertEqual(try outbox.pendingCursorCheckpoint(), checkpoint)
         XCTAssertEqual(try outbox.pendingItems().map(\.id), [items[1].id])
         XCTAssertEqual(try Data(contentsOf: items[1].fileURL), Data("chunk-2".utf8))
         XCTAssertEqual(try outbox.quarantinedItems().map(\.itemID), [items[0].id])
+    }
+
+    func testQuarantinedFirstMiddleAndLastSiblingsKeepOthersAndReleaseCursorOnlyAtTheEnd() throws {
+        for rejectedIndex in 0..<3 {
+            let directory = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let outbox = try FileOutbox(directory: directory)
+            let checkpoint = FileOutboxCursorCheckpoint(
+                receiverIdentity: "receiver-a",
+                sourceKey: "apple_health.phone",
+                cursorKind: "anchored_step_sync",
+                cursorValue: "synthetic-anchor-\(rejectedIndex)"
+            )
+            let items = try outbox.enqueueSequence(
+                [Data("chunk-1".utf8), Data("chunk-2".utf8), Data("chunk-3".utf8)],
+                receiverIdentity: "receiver-a",
+                cursorCheckpoint: checkpoint
+            )
+
+            let outcome = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+                id: items[rejectedIndex].id,
+                reason: .invalidPayload,
+                statusCode: 422
+            ))
+
+            XCTAssertNil(outcome.cursorCheckpoint, "rejected index \(rejectedIndex)")
+            XCTAssertEqual(try outbox.pendingCursorCheckpoint(), checkpoint)
+            let expectedPending = items.enumerated()
+                .filter { $0.offset != rejectedIndex }
+                .map { $0.element.id }
+            XCTAssertEqual(try outbox.pendingItems().map(\.id), expectedPending)
+        }
+    }
+
+    func testCursorIsReturnedOnlyWhenTheLastSiblingIsQuarantined() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let checkpoint = FileOutboxCursorCheckpoint(
+            receiverIdentity: "receiver-a",
+            sourceKey: "apple_health.phone",
+            cursorKind: "anchored_step_sync",
+            cursorValue: "synthetic-anchor-all"
+        )
+        let items = try outbox.enqueueSequence(
+            [Data("chunk-1".utf8), Data("chunk-2".utf8)],
+            receiverIdentity: "receiver-a",
+            cursorCheckpoint: checkpoint
+        )
+
+        let first = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: items[0].id, reason: .invalidPayload, statusCode: 422
+        ))
+        XCTAssertNil(first.cursorCheckpoint)
+
+        let last = try XCTUnwrap(outbox.quarantineItemReturningCheckpoint(
+            id: items[1].id, reason: .invalidPayload, statusCode: 422
+        ))
+        XCTAssertEqual(last.cursorCheckpoint, checkpoint)
+        XCTAssertNil(try outbox.pendingCursorCheckpoint())
+        XCTAssertEqual(try outbox.pendingItems().count, 0)
     }
 
     func testDiscardRemovesQuarantinedPayloadAndRecord() throws {

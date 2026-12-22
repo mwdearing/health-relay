@@ -657,6 +657,17 @@ public final class FileOutbox {
             Set(directAcknowledgedItemIDs ?? [])
         }
 
+        func removingEntry(id itemID: String) -> EnqueueTransaction {
+            EnqueueTransaction(
+                version: version,
+                entries: entries.filter { $0.id != itemID },
+                cursorCheckpoint: cursorCheckpoint,
+                pendingGenerationRetirements: pendingGenerationRetirements,
+                stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
+                directAcknowledgedItemIDs: directAcknowledgedItemIDs
+            )
+        }
+
         func recordingDirectAcknowledgment(for itemID: String) -> EnqueueTransaction {
             var acknowledged = directAcknowledgedIDs
             acknowledged.insert(itemID)
@@ -1294,11 +1305,18 @@ public final class FileOutbox {
 
         // Drop the owning transaction first: if the payload moved first, recovery would
         // treat the transaction as incomplete and delete its remaining payloads.
+        // Only the rejected entry leaves its transaction. Siblings stay queued, and the cursor
+        // checkpoint is released only when the transaction has no entries left.
         var transactions = try loadEnqueueTransactions()
         var droppedCheckpoint: FileOutboxCursorCheckpoint?
         if let index = transactions.firstIndex(where: { $0.entries.contains { $0.id == id } }) {
-            droppedCheckpoint = transactions[index].cursorCheckpoint
-            transactions.remove(at: index)
+            let transaction = transactions[index]
+            if transaction.entries.count > 1 {
+                transactions[index] = transaction.removingEntry(id: id)
+            } else {
+                droppedCheckpoint = transaction.cursorCheckpoint
+                transactions.remove(at: index)
+            }
             try persistEnqueueTransactions(transactions)
         }
 
