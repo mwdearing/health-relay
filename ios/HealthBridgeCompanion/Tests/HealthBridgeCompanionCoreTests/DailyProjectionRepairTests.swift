@@ -200,6 +200,34 @@ final class DailyProjectionRepairTests: XCTestCase {
         XCTAssertNil(try fixture.repairStart())
     }
 
+    func testUndecodableObservationACKIsSkippedAndDoesNotBlockTheQueue() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let delivery = try fixture.queue([(fixture.a, 6)])
+        let payloadURL = fixture.directory.appendingPathComponent(delivery.item.id).appendingPathExtension("json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: payloadURL.path))
+
+        // Corrupt only the observation cursor value. The batch still decodes, so the
+        // acknowledgement reaches the observation decode, which used to throw.
+        let original = try Data(contentsOf: payloadURL)
+        let decoded = try JSONDecoder().decode(HealthBridgeBatchV1.self, from: original)
+        let cursorValue = try XCTUnwrap(decoded.sync.cursors.first {
+            $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix)
+        }?.cursorValue)
+        let escapedValue = try XCTUnwrap(String(data: JSONEncoder().encode(cursorValue), encoding: .utf8))
+        let escapedCorrupt = try XCTUnwrap(String(data: JSONEncoder().encode("{not json"), encoding: .utf8))
+        let quoted = String(escapedValue.dropFirst().dropLast())
+        let replacement = String(escapedCorrupt.dropFirst().dropLast())
+        let text = try XCTUnwrap(String(data: original, encoding: .utf8))
+        XCTAssertTrue(text.contains(quoted))
+        let corrupted = Data(text.replacingOccurrences(of: quoted, with: replacement).utf8)
+        try corrupted.write(to: payloadURL, options: .atomic)
+        XCTAssertNoThrow(try JSONDecoder().decode(HealthBridgeBatchV1.self, from: corrupted))
+
+        XCTAssertNoThrow(try fixture.accept(delivery))
+        XCTAssertTrue(try fixture.outbox.pendingItems().isEmpty)
+    }
+
     private final class Fixture {
         let directory: URL
         var outbox: FileOutbox
