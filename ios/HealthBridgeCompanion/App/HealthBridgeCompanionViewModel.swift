@@ -174,6 +174,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     viewModel.isSyncing = false
                 }
             }
+            // Every early return leaves the run, so background failures stop counting as manual.
+            defer { viewModel.manualRunOwnsFailures = false }
 
             await viewModel.checkReceiverHealth()
             guard !viewModel.statusIsError else {
@@ -6442,7 +6444,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         refreshPendingOutboxCount()
         if upload.summary.failedCount > 0
             || !enqueuedItemIDs.isDisjoint(with: remainingItemIDs) {
-            noteManualDeliveryFailure(upload.summary.failedDescriptions.first)
+            if executionMode == .foreground {
+                noteManualDeliveryFailure(upload.summary.failedDescriptions.first)
+            }
             lastOutboxNotice = upload.summary.failedDescriptions.first.map {
                 " Durable Direct retry remains queued: \($0)"
             } ?? " Durable Direct retry remains queued."
@@ -7251,7 +7255,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         if error is CancellationError {
             // Only the caller knows whether iOS stopped the work (Task.isCancelled there), so a bare
             // CancellationError gets neutral copy instead of the iOS pause message.
-            return "Sync was cancelled before it finished."
+            return "Sync was cancelled before it finished. | domain=swift.cancellationerror"
         }
         if let preflightError = error as? ReceiverPairingPreflightError {
             switch preflightError {

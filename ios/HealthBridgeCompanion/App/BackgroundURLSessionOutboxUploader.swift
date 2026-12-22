@@ -819,6 +819,10 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                     continue
                 }
             } catch {
+                // The record stays for a later retry, but the system's completion handler must
+                // still be dispatched now, or it is leaked.
+                let systemCompletionHandler = eventFinalizationCoordinator.complete(orphan.taskID)
+                Self.dispatchCompletionHandler(systemCompletionHandler)
                 continue
             }
             let systemCompletionHandler = eventFinalizationCoordinator.complete(orphan.taskID)
