@@ -3,6 +3,55 @@ import XCTest
 @testable import HealthBridgeCompanionCore
 
 final class BackgroundOutboxUploadTests: XCTestCase {
+    func testOrphanIsOnlyReclaimedOnTheSecondAbsentPass() {
+        let record = BackgroundUploadTaskOwnership(
+            taskID: 7,
+            itemID: "item-7",
+            receiverGeneration: "gen",
+            receiverBindingID: "bind"
+        )
+        // First pass: absent once. It may be a task that is about to be registered or a
+        // callback still finishing, so it is only suspected.
+        let first = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: []
+        )
+        XCTAssertTrue(first.confirmed.isEmpty)
+        XCTAssertEqual(first.suspected, [7])
+
+        // Second pass, still absent: confirmed and reclaimed.
+        let second = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: first.suspected
+        )
+        XCTAssertEqual(second.confirmed.map(\.taskID), [7])
+        XCTAssertTrue(second.suspected.isEmpty)
+    }
+
+    func testTaskThatAppearsBetweenPassesIsNeverReclaimed() {
+        let record = BackgroundUploadTaskOwnership(
+            taskID: 9,
+            itemID: "item-9",
+            receiverGeneration: "gen",
+            receiverBindingID: "bind"
+        )
+        let first = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [],
+            previouslySuspected: []
+        )
+        // The task is registered before the next pass, so it is live and not an orphan.
+        let second = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: [record],
+            liveTaskIDs: [9],
+            previouslySuspected: first.suspected
+        )
+        XCTAssertTrue(second.confirmed.isEmpty)
+        XCTAssertTrue(second.suspected.isEmpty)
+    }
+
     func testReceiverUploadRequestFactoryBuildsTokenBackedJSONPostWithoutBody() throws {
         let url = try XCTUnwrap(URL(string: "https://receiver.example.test/v1/batches"))
 
@@ -308,6 +357,99 @@ final class BackgroundOutboxUploadTests: XCTestCase {
         XCTAssertTrue(
             try FileBackgroundUploadTaskOwnershipStore(fileURL: fileURL).records().isEmpty
         )
+    }
+
+    func testLedgerReconcilerReturnsOnlyCompletionlessRecordsWithoutLiveTask() throws {
+        let stale = BackgroundUploadTaskOwnership(
+            taskID: 1,
+            itemID: "00000000000000000001-payload.json",
+            receiverGeneration: "g1",
+            receiverBindingID: "binding-a"
+        )
+        let live = BackgroundUploadTaskOwnership(
+            taskID: 2,
+            itemID: "00000000000000000002-payload.json",
+            receiverGeneration: "g1",
+            receiverBindingID: "binding-a"
+        )
+        let completed = BackgroundUploadTaskOwnership(
+            taskID: 3,
+            itemID: "00000000000000000003-payload.json",
+            receiverGeneration: "g1",
+            receiverBindingID: "binding-a",
+            completion: BackgroundUploadTaskCompletion(
+                statusCode: 200,
+                hadTransportError: false,
+                sleepMinimumResetEpoch: nil
+            )
+        )
+
+        XCTAssertEqual(
+            BackgroundUploadLedgerReconciler.orphans(
+                records: [stale, live, completed],
+                liveTaskIDs: [2]
+            ),
+            [stale]
+        )
+        XCTAssertTrue(
+            BackgroundUploadLedgerReconciler.orphans(records: [], liveTaskIDs: []).isEmpty
+        )
+    }
+
+    func testRemovingReconciledOrphansEmptiesTheLedger() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try FileBackgroundUploadTaskOwnershipStore(
+            fileURL: directory.appendingPathComponent("background-task-ownership.json")
+        )
+        try store.begin(
+            BackgroundUploadTaskOwnership(
+                taskID: 9,
+                itemID: "00000000000000000001-payload.json",
+                receiverGeneration: "g1",
+                receiverBindingID: "binding-a"
+            )
+        )
+
+        let orphans = BackgroundUploadLedgerReconciler.orphans(
+            records: try store.records(),
+            liveTaskIDs: []
+        )
+        XCTAssertEqual(orphans.map(\.taskID), [9])
+        for orphan in orphans { try store.remove(taskID: orphan.taskID) }
+
+        XCTAssertTrue(try store.records().isEmpty)
+    }
+
+    func testConditionalRemovalKeepsRecordsWithSavedCompletion() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try FileBackgroundUploadTaskOwnershipStore(
+            fileURL: directory.appendingPathComponent("background-task-ownership.json")
+        )
+        for taskID in [4, 5] {
+            try store.begin(
+                BackgroundUploadTaskOwnership(
+                    taskID: taskID,
+                    itemID: "0000000000000000000\(taskID)-payload.json",
+                    receiverGeneration: "g1",
+                    receiverBindingID: "binding-a"
+                )
+            )
+        }
+        try store.recordCompletion(
+            BackgroundUploadTaskCompletion(
+                statusCode: 200,
+                hadTransportError: false,
+                sleepMinimumResetEpoch: nil
+            ),
+            forTaskID: 4
+        )
+
+        XCTAssertFalse(try store.removeIfCompletionUnrecorded(taskID: 4))
+        XCTAssertTrue(try store.removeIfCompletionUnrecorded(taskID: 5))
+        XCTAssertFalse(try store.removeIfCompletionUnrecorded(taskID: 5))
+        XCTAssertEqual(try store.records().map(\.taskID), [4])
     }
 }
 
