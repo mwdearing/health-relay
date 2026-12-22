@@ -9,10 +9,7 @@ UX_STATE = CORE / "CompanionUXState.swift"
 
 def test_bare_cancellation_gets_neutral_copy_not_the_ios_pause_message() -> None:
     source = VIEW_MODEL.read_text(encoding="utf-8")
-    assert (
-        '"Sync was cancelled before it finished. | domain=swift.cancellationerror"'
-        in source
-    )
+    assert '"Sync was cancelled before it finished."' in source
 
 
 def test_status_sanitizer_does_not_match_any_cancellation_error_text() -> None:

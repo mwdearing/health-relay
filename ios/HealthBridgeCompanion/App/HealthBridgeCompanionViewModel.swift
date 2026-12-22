@@ -3495,7 +3495,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         do {
             committedBearerToken = try settingsStore.loadBearerToken()
         } catch {
-            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describe(error))"
+            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describeAutomaticFailure(error))"
             return
         }
         guard
@@ -3536,7 +3536,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describe(error))"
+            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describeAutomaticFailure(error))"
         }
     }
     #endif
@@ -3574,7 +3574,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             status: "failed",
             summary: "BGAppRefreshTask submit failed: \(describe(error)); \(runtime)."
         )
-        backgroundSyncStatus = "Background refresh scheduling failed: \(describe(error))"
+        backgroundSyncStatus = "Background refresh scheduling failed: \(describeAutomaticFailure(error))"
     }
 
     func noteBackgroundRefreshHandlerStarted(source: String) {
@@ -3722,7 +3722,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return .cancelled
             }
             mailboxDeliveryDiagnosticLine = MailboxDeliveryDiagnosticLine.failure(for: error)
-            backgroundSyncStatus = "Encrypted iCloud mailbox reconciliation failed: \(describe(error))"
+            backgroundSyncStatus = "Encrypted iCloud mailbox reconciliation failed: \(describeAutomaticFailure(error))"
             return .failed
         }
     }
@@ -7251,11 +7251,20 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         return "not readable on this iPhone"
     }
 
+    /// Automatic (background) owners are the only place iOS expiry cancels work, so only they add
+    /// the marker that the status sanitizer maps to the iOS pause message. describe() never does,
+    /// so a manual Sync Now cancel keeps its neutral copy.
+    private func describeAutomaticFailure(_ error: Error) -> String {
+        let text = describe(error)
+        guard error is CancellationError else { return text }
+        return text + " | domain=swift.cancellationerror"
+    }
+
     private func describe(_ error: Error) -> String {
         if error is CancellationError {
             // Only the caller knows whether iOS stopped the work (Task.isCancelled there), so a bare
             // CancellationError gets neutral copy instead of the iOS pause message.
-            return "Sync was cancelled before it finished. | domain=swift.cancellationerror"
+            return "Sync was cancelled before it finished."
         }
         if let preflightError = error as? ReceiverPairingPreflightError {
             switch preflightError {
