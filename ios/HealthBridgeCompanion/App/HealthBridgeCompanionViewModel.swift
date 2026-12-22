@@ -1484,14 +1484,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusIsError = false
                 statusMessage = "Secure mailbox delivery confirmed \(summary.uploadedCount) item(s). Waiting for receiver confirmation: \(pendingOutboxCount)."
             } else if summary.failedCount > 0 {
-                noteManualDeliveryFailure(summary.failedDescriptions.first)
+                // Prefer a permanent server rejection anywhere in the batch over a retryable first failure.
+                let serverRejection = summary.failedDescriptions.first {
+                    CompanionSyncNowCompletion.isServerRejection($0)
+                }
+                noteManualDeliveryFailure(serverRejection ?? summary.failedDescriptions.first)
                 statusIsError = true
                 statusMessage = "Some queued uploads did not finish: attempted \(summary.attemptedCount), uploaded \(summary.uploadedCount), failed \(summary.failedCount). \(Self.firstFailureSentence(summary)) Queued uploads: \(pendingOutboxCount)."
                 // A server rejection stops Sync Now so the reason stays visible. A transport
                 // failure leaves the uploads queued and the run continues, as the summary reports.
-                if stopOnServerRejection,
-                   let firstFailure = summary.failedDescriptions.first,
-                   CompanionSyncNowCompletion.isServerRejection(firstFailure) {
+                if stopOnServerRejection, serverRejection != nil {
                     return false
                 }
             } else {
