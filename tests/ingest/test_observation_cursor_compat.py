@@ -119,8 +119,8 @@ def test_main_receiver_accepts_steps_observation_cursor(tmp_path: Path) -> None:
 
     assert result is not None
     with sqlite3.connect(db_path) as connection:
-        sample_count = connection.execute("select count(*) from samples").fetchone()[0]
-        total = connection.execute("select sum(value) from samples").fetchone()[0]
+        sample_count = int(connection.execute("select count(*) from samples").fetchone()[0])
+        total = float(connection.execute("select sum(value) from samples").fetchone()[0])
 
     assert sample_count == 2
     assert total == 800.0
@@ -184,7 +184,7 @@ def _daily_batch() -> HealthBridgeBatchV1:
 
 def test_main_receiver_accepts_daily_aggregate_observation(tmp_path: Path) -> None:
     db_path = tmp_path / "probe-daily.sqlite"
-    ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
+    _ = ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
 
     with sqlite3.connect(db_path) as connection:
         rows = connection.execute("select value from samples").fetchall()
@@ -229,9 +229,9 @@ def test_main_receiver_accepts_empty_observation_without_touching_daily_total(
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "probe-empty.sqlite"
-    ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
-    ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
-    ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
+    _ = ingest_batch(db_path, _daily_batch(), "Synthetic Phone")
+    _ = ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
+    _ = ingest_batch(db_path, _empty_observation_batch(), "Synthetic Phone")
 
     with sqlite3.connect(db_path) as connection:
         rows = connection.execute("select value from samples").fetchall()
