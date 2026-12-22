@@ -134,11 +134,15 @@ def get_daily_summary(
         missing_data_notes=(
             *empty_window_notes(start_date, end_date),
             *notes_for_count(observed_count),
-            *((PROJECTION_NOTE,) if any(
-                stat.projection_status is not None
-                for day in days
-                for stat in day.sample_statistics.values()
-            ) else ()),
+            *(
+                (PROJECTION_NOTE,)
+                if any(
+                    stat.projection_status is not None
+                    for day in days
+                    for stat in day.sample_statistics.values()
+                )
+                else ()
+            ),
         ),
         truncated=False,
     )
@@ -290,11 +294,7 @@ def _sum_semantics_for(rows: list[SampleDailyRow]) -> str:
 
 
 def _daily_aggregate_total(rows: list[SampleDailyRow]) -> float | None:
-    daily_rows = [
-        row
-        for row in rows
-        if _is_completed_daily_aggregate(row)
-    ]
+    daily_rows = [row for row in rows if _is_completed_daily_aggregate(row)]
     if not daily_rows:
         return None
     units = {row[4] for row in daily_rows}

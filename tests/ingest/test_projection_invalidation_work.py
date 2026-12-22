@@ -86,7 +86,10 @@ def _assert_only_affected_day(db: Path) -> None:
     assert all(day.daily_activity_totals == {"steps": 6.0} for day in after.days[1:])
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 def test_raw_volume_preserves_per_day_invalidation_control(tmp_path: Path) -> None:
     db = tmp_path / "control.sqlite"
     _seed(db)
@@ -94,7 +97,10 @@ def test_raw_volume_preserves_per_day_invalidation_control(tmp_path: Path) -> No
     _assert_only_affected_day(db)
 
 
-@pytest.mark.xfail(strict=True, reason="Fork keeps last-known/unscoped totals; upstream withholds them. Open product choice, see PR description.")
+@pytest.mark.xfail(
+    strict=True,
+    reason="Fork keeps last-known totals; open product choice, see PR 281.",
+)
 def test_doubling_raw_batch_does_not_quadruple_sqlite_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
