@@ -34,3 +34,14 @@ def test_background_failures_cannot_end_a_manual_sync_with_an_error() -> None:
     body = source[start : start + 300]
 
     assert "guard manualRunOwnsFailures," in body
+
+
+def test_background_flush_never_records_a_manual_failure() -> None:
+    source = VIEW_MODEL.read_text(encoding="utf-8")
+    start = source.index("private func flushPendingOutbox(")
+    body = source[start : start + 9000]
+
+    assert (
+        "if stopOnServerRejection {\n                    noteManualDeliveryFailure("
+        in body
+    )
