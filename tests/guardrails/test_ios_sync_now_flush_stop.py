@@ -4,14 +4,27 @@ ROOT = Path(__file__).resolve().parents[2]
 VIEW_MODEL = ROOT / "ios/HealthBridgeCompanion/App/HealthBridgeCompanionViewModel.swift"
 
 
-def test_flush_stops_sync_now_only_for_server_rejections() -> None:
+def _flush_body() -> str:
     source = VIEW_MODEL.read_text(encoding="utf-8")
-    start = source.index("} else if summary.failedCount > 0 {")
-    end = source.index("} else {", start)
-    branch = source[start:end]
+    start = source.index("private func flushPendingOutbox(")
+    end = source.index("\n    }\n", start)
+    return source[start:end]
 
-    stop = branch.index("return false")
-    guard = branch.index("CompanionSyncNowCompletion.isServerRejection(")
-    # A transport failure leaves uploads queued; Sync Now goes on to collect data.
-    assert guard < stop
-    assert branch.count("return false") == 1
+
+def test_only_sync_now_stops_the_flush_on_a_server_rejection() -> None:
+    body = _flush_body()
+    # The rejection stop is gated by the parameter, so background callers carry on.
+    assert "stopOnServerRejection: Bool = false" in body
+    gate = body.index("if stopOnServerRejection,")
+    stop = body.index("return false", gate)
+    assert stop - gate < 400
+    assert "CompanionSyncNowCompletion.isServerRejection(" in body[gate:stop]
+
+
+def test_manual_sync_passes_the_stop_flag() -> None:
+    source = VIEW_MODEL.read_text(encoding="utf-8")
+    assert "flushPendingOutbox(stopOnServerRejection: true)" in source
+    manual = source[source.index("private func performManualSync()") :]
+    assert "flushPendingOutbox(stopOnServerRejection: true)" in manual.split(
+        "\n    }\n", 1
+    )[0] or ("flushPendingOutbox(stopOnServerRejection: true)" in manual[:4000])

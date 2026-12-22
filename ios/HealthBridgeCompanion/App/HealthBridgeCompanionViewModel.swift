@@ -180,7 +180,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return
             }
             if viewModel.pendingOutboxCount > 0 {
-                guard await viewModel.flushPendingOutbox() else {
+                guard await viewModel.flushPendingOutbox(stopOnServerRejection: true) else {
                     if Task.isCancelled {
                         viewModel.markManualSyncPausedByIOS()
                         return
@@ -1424,7 +1424,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         }
     }
 
-    private func flushPendingOutbox() async -> Bool {
+    private func flushPendingOutbox(stopOnServerRejection: Bool = false) async -> Bool {
         guard syncConsentAdmitsSend else {
             statusIsError = true
             statusMessage = "Queued uploads stay on this iPhone until you accept the data-sharing disclosure."
@@ -1485,7 +1485,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "Some queued uploads did not finish: attempted \(summary.attemptedCount), uploaded \(summary.uploadedCount), failed \(summary.failedCount). \(Self.firstFailureSentence(summary)) Queued uploads: \(pendingOutboxCount)."
                 // A server rejection stops Sync Now so the reason stays visible. A transport
                 // failure leaves the uploads queued and the run continues, as the summary reports.
-                if let firstFailure = summary.failedDescriptions.first,
+                if stopOnServerRejection,
+                   let firstFailure = summary.failedDescriptions.first,
                    CompanionSyncNowCompletion.isServerRejection(firstFailure) {
                     return false
                 }

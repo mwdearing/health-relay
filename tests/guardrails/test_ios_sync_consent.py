@@ -46,7 +46,7 @@ def test_view_model_sync_entry_points_check_consent_first() -> None:
     source = VIEW_MODEL.read_text(encoding="utf-8")
     for signature in (
         "func syncAllNow()",
-        "func flushPendingOutbox()",
+        "func flushPendingOutbox(",
         "func checkConnection()",
         "func schedulePendingBackgroundOutboxUploadsIfAllowed()",
         "private func schedulePendingBackgroundOutboxUploadsAndWaitIfAllowed()",
