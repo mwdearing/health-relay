@@ -193,8 +193,36 @@ def test_main_receiver_accepts_daily_aggregate_observation(tmp_path: Path) -> No
 
 
 def _empty_observation_batch() -> HealthBridgeBatchV1:
-    base = _steps_batch()
-    return base.model_copy(update={"samples": ()})
+    # A daily window with no values: statistics window only, no raw intervals.
+    base = _daily_batch()
+    value = json.dumps(
+        {
+            "namespace": "11111111-2222-3333-4444-555555555555",
+            "sequence": 3,
+            "type_code": "steps",
+            "raw_intervals": [],
+            "statistics_window": {
+                "start_time": "2026-07-18T00:00:00Z",
+                "end_time": "2026-07-19T00:00:00Z",
+            },
+        },
+        sort_keys=True,
+    )
+    return base.model_copy(
+        update={
+            "samples": (),
+            "sync": SyncContext(
+                sync_window=WINDOW,
+                cursors=(
+                    SyncCursor(
+                        source_key=SOURCE_KEY,
+                        cursor_kind=OBSERVATION_KIND,
+                        cursor_value=value,
+                    ),
+                ),
+            ),
+        }
+    )
 
 
 def test_main_receiver_accepts_empty_observation_without_touching_daily_total(
