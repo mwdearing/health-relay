@@ -590,8 +590,10 @@ def _delete(
         if not _admit(old, observation, comparable):
             if observation is None or not comparable:
                 _fence(connection, (owner, code, fingerprint), observation, ())
-            elif old is not None and old.sequence is not None and not _seen(
-                connection, owner, fingerprint
+            elif (
+                old is not None
+                and old.sequence is not None
+                and not _seen(connection, owner, fingerprint)
             ):
                 # A stale delete keeps the stored value but marks the overlapping daily
                 # records uncertain. Only the record state it was evaluated against is
@@ -633,7 +635,8 @@ def _delete(
         )
         admitted = True
     _remember(connection, owner, fingerprint)
-    # The raw deletion always applies. Ordering only decides whether the projection changes.
+    # The raw deletion always applies. Ordering only decides whether
+    # the projection changes.
     _ = admitted
     return True
 
