@@ -412,6 +412,98 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         XCTAssertTrue(try FileOutbox(directory: fixture.root.appendingPathComponent("outbox")).pendingItems().isEmpty)
     }
 
+    func testAutomaticStepsWithoutOutboxReportsUnavailableAndMovesNoCursor() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AutomaticStepsNilOutboxTests", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "AutomaticStepsNilOutboxTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settingsStore = ReceiverSettingsStore(
+            userDefaults: defaults,
+            tokenStore: MemoryReceiverTokenStore(),
+            preCutoverBackupStore: MemoryReceiverTokenStore(),
+            synchronize: { true }
+        )
+        try settingsStore.save(
+            receiverURLString: "http://127.0.0.1:8765/v1/batches",
+            bearerToken: "synthetic-steps-credential",
+            rotateBindingID: true
+        )
+        let receiverBindingID = try XCTUnwrap(settingsStore.receiverBindingID)
+        let backgroundSyncStore = BackgroundSyncSettingsStore(userDefaults: defaults)
+        try backgroundSyncStore.setEnabledDurably(true)
+        CompanionHealthPermissionRequestStore(userDefaults: defaults).recordCompletedRequest(
+            runtimeTypeCodes: HealthKitReadTypeCatalog.availableTypeCodes(
+                forTypeCodes: HealthBridgeBackgroundSync.supportedUnifiedReadTypeCodes
+            )
+        )
+        let previousAnchor = try HealthKitAnchorCursorCodec.encode(HKQueryAnchor(fromValue: 41))
+        let currentAnchor = try HealthKitAnchorCursorCodec.encode(HKQueryAnchor(fromValue: 42))
+        let cursorStore = try FileSyncCursorStore(fileURL: root.appendingPathComponent("cursors.json"))
+        try cursorStore.saveCursorValue(
+            previousAnchor,
+            receiverBindingID: receiverBindingID,
+            sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
+            cursorKind: StepCountSyncBatchFactory.anchoredCursorKind
+        )
+        CoreLaneUploadProofStore(userDefaults: defaults).markUploadedRecords(
+            lane: .steps, receiverBindingID: receiverBindingID
+        )
+        let viewModel = try makeViewModel(
+            root: root,
+            defaults: defaults,
+            settingsStore: settingsStore,
+            pairingStateStore: ReceiverPairingStateStore(
+                pendingStore: MemoryReceiverTokenStore(),
+                installationIDStore: MemoryReceiverTokenStore(),
+                cancellationStore: MemoryReceiverTokenStore(),
+                installationIDGenerator: { "synthetic-steps-installation" }
+            ),
+            outbox: nil,
+            automaticSyncDiagnosticStore: AutomaticSyncDiagnosticStore(
+                fileURL: root.appendingPathComponent("diagnostics.json")
+            ),
+            readAnchoredStepChanges: { _, _, receivedAt in
+                let start = receivedAt.addingTimeInterval(-120)
+                return HealthKitAnchoredStepChanges(
+                    stepSamples: [HealthKitStepSampleSummary(
+                        uuid: try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000059")),
+                        start: start,
+                        end: receivedAt.addingTimeInterval(-60),
+                        count: 17
+                    )],
+                    deletedStepSamples: [],
+                    anchorCursorValue: currentAnchor,
+                    windowStart: start,
+                    windowEnd: receivedAt
+                )
+            },
+            readDailyActivityAggregates: { _, _, _, _ in [] }
+        )
+        await viewModel.bootstrap()
+        let runtime = HealthBridgeCompanionApplicationRuntime(viewModel: viewModel)
+        try backgroundSyncStore.markPendingObserverTypeCodes(["steps"])
+        await runtime.automaticSyncRuntime.runAutomaticSync(reason: .observerBatch(typeCodes: ["steps"]))
+
+        XCTAssertTrue(viewModel.statusIsError)
+        // The final status comes from the generic error path, which prefixes the sync-blocked
+        // wording. It still tells the person that sync cannot start and why.
+        XCTAssertTrue(viewModel.statusMessage.hasPrefix(
+            "Private upload storage needs recovery before sync can start:"
+        ), viewModel.statusMessage)
+        XCTAssertTrue(viewModel.statusMessage.contains(
+            "The private queued-upload store could not be opened. Uploads remain blocked."
+        ), viewModel.statusMessage)
+        XCTAssertEqual(try cursorStore.cursorValue(
+            receiverBindingID: receiverBindingID,
+            sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
+            cursorKind: StepCountSyncBatchFactory.anchoredCursorKind
+        ), previousAnchor)
+    }
+
     private func exerciseAutomaticStepsUnchangedAnchor(expectMergedDaily: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("AutomaticStepsTests", isDirectory: true)
@@ -2198,7 +2290,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         defaults: UserDefaults,
         settingsStore: ReceiverSettingsStore,
         pairingStateStore: ReceiverPairingStateStore,
-        outbox: FileOutbox,
+        outbox: FileOutbox?,
         receiverClient: ReceiverClient = admittingReceiverClient(),
         automaticSyncDiagnosticStore: AutomaticSyncDiagnosticStore = AutomaticSyncDiagnosticStore(),
         readAnchoredSleepChanges: (@MainActor (
@@ -2241,7 +2333,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             quantityObservationStore: QuantityObservationStore(userDefaults: defaults),
             coreLaneUploadProofStore: CoreLaneUploadProofStore(userDefaults: defaults),
             outbox: outbox,
-            outboxDirectoryURL: outbox.directoryURL,
+            outboxDirectoryURL: outbox?.directoryURL,
             cursorStore: try FileSyncCursorStore(
                 fileURL: root.appendingPathComponent("cursors.json")
             ),

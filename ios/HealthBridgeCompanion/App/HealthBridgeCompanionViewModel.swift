@@ -536,6 +536,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     private let readDailyActivityAggregates: (@MainActor (
         [String], Date, Date, Calendar
     ) async throws -> [HealthKitDailyActivityAggregate])?
+    private let requestProjectionReadAuthorization: (@MainActor ([String]) async throws -> Void)?
     private let scheduleDirectBackgroundUploads: (@MainActor () async throws -> Int)?
     private let cancelInheritedLegacyUploads: @MainActor () async -> BackgroundUploadCancellationResult
     private let terminalBackgroundPayloadDrain: (@MainActor () async -> Bool)?
@@ -545,6 +546,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     private weak var automaticSyncRuntime: AutomaticSyncRuntime?
     private var backgroundAutomaticSyncFailure: AutomaticSyncDiagnosticFailure?
     private var backgroundAutomaticSyncQuerySucceeded = false
+    private var backgroundAutomaticSyncUnknownStatistics = false
     private var lastOutboxNotice = ""
     /// First server rejection seen by the current Sync Now run, so the run can end in an error
     /// instead of reporting success while every upload was refused.
@@ -615,7 +617,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         },
         terminalBackgroundPayloadDrain: (@MainActor () async -> Bool)? = nil,
         terminalRecoveryDrainTimeoutNanoseconds: UInt64 = 5_000_000_000,
-        syncConsentStore: SyncConsentStore = SyncConsentStore()
+        syncConsentStore: SyncConsentStore = SyncConsentStore(),
+        requestProjectionReadAuthorization: (@MainActor ([String]) async throws -> Void)? = nil
     ) {
         let pendingPairingMayExist: Bool
         do {
@@ -684,6 +687,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         self.readAnchoredStepChanges = readAnchoredStepChanges
         self.automaticSyncEligibleTypeCodesForTesting = automaticSyncEligibleTypeCodesForTesting
         self.readDailyActivityAggregates = readDailyActivityAggregates
+        self.requestProjectionReadAuthorization = requestProjectionReadAuthorization
         self.scheduleDirectBackgroundUploads = scheduleDirectBackgroundUploads
         self.cancelInheritedLegacyUploads = cancelInheritedLegacyUploads
         self.terminalBackgroundPayloadDrain = terminalBackgroundPayloadDrain
@@ -3976,6 +3980,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         statusIsError = false
         backgroundAutomaticSyncFailure = nil
         backgroundAutomaticSyncQuerySucceeded = false
+        backgroundAutomaticSyncUnknownStatistics = false
         let pendingBefore = trustedPendingOutboxCount()
         switch typeCode {
         case HealthBridgeHealthType.steps.typeCode:
@@ -4036,6 +4041,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         guard let pendingAfter else { return .blocked }
         if pendingAfter > (pendingBefore ?? pendingAfter) {
             return .payloadEnqueued
+        }
+        if backgroundAutomaticSyncUnknownStatistics {
+            return .unknownAvailabilityCovering(retirementGenerations)
         }
         guard backgroundAutomaticSyncQuerySucceeded else { return .blocked }
         return .noPayloadCovering(retirementGenerations)
@@ -4602,7 +4610,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusIsError = false
             statusMessage = "Reading anchored Step Count changes from HealthKit..."
             if executionMode.shouldRequestReadAuthorization {
-                try await HealthStoreAuthorizer().requestReadAuthorization(healthTypes: [.steps])
+                if let requestProjectionReadAuthorization {
+                    try await requestProjectionReadAuthorization(["steps"])
+                } else {
+                    try await HealthStoreAuthorizer().requestReadAuthorization(healthTypes: [.steps])
+                }
             }
             let now = Date()
             let calendar = utcCalendar()
@@ -4641,6 +4653,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 now: now,
                 calendar: calendar
             )
+            guard let outbox else {
+                refreshPendingOutboxCount()
+                statusIsError = true
+                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+                return .failed
+            }
             if shouldPersistSharedProgress, let bootstrapStart = queryPlan.bootstrapStartToPersist {
                 failureStage = .store
                 try cursorStore.saveCursorValue(
@@ -4650,6 +4668,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     cursorKind: AnchoredStepSyncPolicy.bootstrapStartCursorKind
                 )
             }
+            #if !HEALTH_BRIDGE_MAILBOX_QA
+            let observationOrder = try outbox.reserveDailyProjectionObservation()
+            #endif
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let changes: HealthKitAnchoredStepChanges
@@ -4680,10 +4701,32 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "HealthKit step anchor is unchanged. Nothing sent."
                 return .noPayload
             }
-            let batch = StepCountSyncBatchFactory.makeAnchoredStepBatch(
+            let rawBatch = StepCountSyncBatchFactory.makeAnchoredStepBatch(
                 changes: changes,
                 generatedAt: now
             )
+            // Split first, then attach an observation to each chunk. The observation's raw
+            // intervals must match the records in the chunk that carries it; the receiver
+            // rejects a chunk whose observation names records sent in another chunk.
+            let chunks = StepCountSyncBatchFactory.boundedAnchoredStepBatches(from: rawBatch)
+            #if HEALTH_BRIDGE_MAILBOX_QA
+            // QA builds keep main's behaviour: pre-projection batches, no observation cursor.
+            let preparedBatches = chunks
+            #else
+            let preparedBatches = try outbox.prepareProjectionRawBatches(
+                chunks, order: observationOrder, receiverBindingID: receiverBindingID,
+                typeCode: "steps",
+                fallbackStart: healthHistoryDepthStore.historyDepth.lowerBoundDate(now: now)
+                    ?? queryPlan.queryStart ?? changes.windowStart,
+                end: now, calendar: .current
+            )
+            #endif
+            // One prepared batch per chunk; anything else would drop samples silently.
+            guard preparedBatches.count == chunks.count else {
+                throw CompanionPrivateStorageError.outboxUnavailable
+            }
+            // Counts and the upload description come from the whole raw batch, not one chunk.
+            let batch = rawBatch
             let uploadedRecords = !batch.samples.isEmpty
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
@@ -4702,9 +4745,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 : "\(batch.samples.count) step add/update(s), \(changes.deletedStepSamples.count) step deletion(s)"
             statusMessage = "Uploading \(uploadDescription) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
-            let payloads = try StepCountSyncBatchFactory
-                .boundedAnchoredStepBatches(from: batch)
-                .map { try encoder.encode($0) }
+            let payloads = try preparedBatches.map { try encoder.encode($0) }
             let shouldPersistAnchorCursor = shouldPersistSharedProgress
                 && CoreLaneSyncCursorPolicy.shouldPersistCursor(
                     uploadedRecords: uploadedRecords,
@@ -4746,6 +4787,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             return deliveryResult.directUpload == nil
                 ? .queued(hasRecords: uploadedRecords)
                 : .accepted(hasRecords: uploadedRecords)
+        } catch FileOutboxClearIntentError.clearInProgress {
+            // A Health data clear started mid-sync. Stop quietly; the next sync starts fresh.
+            statusIsError = false
+            statusMessage = "Sync paused while Health data is being cleared. The next sync starts fresh."
+            return .noPayload
+        } catch DailyProjectionObservationGenerationError.stale {
+            // The outbox was cleared after this sync reserved its order. Stop quietly; nothing is written.
+            statusIsError = false
+            statusMessage = "Sync stopped because Health data was cleared during the sync. The next sync starts fresh."
+            return .noPayload
         } catch {
             noteBackgroundAutomaticSyncFailure(
                 stage: failureStage,
@@ -4803,7 +4854,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusIsError = false
             statusMessage = "Reading HealthKit daily activity totals..."
             if executionMode.shouldRequestReadAuthorization {
-                try await HealthStoreAuthorizer().requestReadAuthorization(typeCodes: typeCodes)
+                if let requestProjectionReadAuthorization {
+                    try await requestProjectionReadAuthorization(typeCodes)
+                } else {
+                    try await HealthStoreAuthorizer().requestReadAuthorization(typeCodes: typeCodes)
+                }
             }
             let now = Date()
             let calendar = Calendar.current
@@ -4827,7 +4882,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     before: end
                 )
             )
-            let start = ForegroundSyncWindowPolicy.windowStart(
+            let replayStart = ForegroundSyncWindowPolicy.windowStart(
                 fallbackStart: fallbackStart,
                 end: end,
                 cursorValue: cursorValue,
@@ -4835,6 +4890,19 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 alignToStartOfDay: true,
                 calendar: calendar
             )
+            guard let outbox else {
+                refreshPendingOutboxCount()
+                statusIsError = true
+                statusMessage = CompanionPrivateStorageError.outboxUnavailable.localizedDescription
+                return .failed
+            }
+            let repairStart = try outbox.projectionRepairStart(
+                receiverBindingID: receiverBindingID, sourceKey: sourceKey, typeCodes: typeCodes
+            )
+            let start = min(replayStart, repairStart ?? replayStart)
+            #if !HEALTH_BRIDGE_MAILBOX_QA
+            let observationOrder = try outbox.reserveDailyProjectionObservation()
+            #endif
             failureStage = .read
             noteAutomaticSyncQueryStarted(executionMode: executionMode)
             let aggregates: [HealthKitDailyActivityAggregate]
@@ -4854,7 +4922,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             try requireCurrentReceiverSyncProgressScope(progressScope)
-            guard let batch = DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            guard let aggregateBatch = DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
                 aggregates: aggregates,
                 typeCodes: typeCodes,
                 windowStart: start,
@@ -4865,11 +4933,40 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusMessage = "No readable daily activity aggregate types are available. Nothing sent."
                 return .failed
             }
-            guard !batch.samples.isEmpty else {
+            guard !aggregateBatch.samples.isEmpty else {
+                // Empty totals are unknown availability, not zero: keep pending retirements unacknowledged.
+                if executionMode == .automatic { backgroundAutomaticSyncUnknownStatistics = true }
                 statusIsError = false
                 statusMessage = "HealthKit returned no daily activity totals for the selected sync window. Nothing sent."
                 return .noPayload
             }
+            #if HEALTH_BRIDGE_MAILBOX_QA
+            // QA builds keep main's behaviour: aggregate totals without observation cursors.
+            let batch = aggregateBatch
+            let coveredRetirements = pendingGenerationRetirements
+            #else
+            try outbox.noteProjectionStatisticsWindow(
+                batch: aggregateBatch, order: observationOrder, receiverBindingID: receiverBindingID,
+                typeCodes: typeCodes, start: start, end: end, calendar: calendar
+            )
+            var batch = aggregateBatch
+            for typeCode in typeCodes {
+                batch = try DailyProjectionObservation(
+                    order: observationOrder, typeCode: typeCode,
+                    statisticsWindow: HealthBridgeTimeWindow(
+                        startTime: HealthBridgeUTCFormatter.string(from: start),
+                        endTime: HealthBridgeUTCFormatter.string(from: end)
+                    )
+                ).appending(to: batch)
+            }
+            let coveredRetirements = try outbox.projectionRetirementsCovered(
+                pendingGenerationRetirements, batch: batch, order: observationOrder,
+                receiverBindingID: receiverBindingID, calendar: calendar
+            )
+            if executionMode == .automatic, coveredRetirements.count < pendingGenerationRetirements.count {
+                backgroundAutomaticSyncUnknownStatistics = true
+            }
+            #endif
 
             statusMessage = "Uploading \(batch.samples.count) daily activity total(s) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
@@ -4895,7 +4992,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 to: url,
                 cursorCheckpoint: cursorCheckpoint,
                 executionMode: executionMode,
-                pendingGenerationRetirements: pendingGenerationRetirements,
+                pendingGenerationRetirements: coveredRetirements,
                 stepsRawAndDailyCoverage: stepsRawAndDailyCoverage
             )
             try requireCurrentReceiverSyncProgressScope(
