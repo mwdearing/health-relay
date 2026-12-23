@@ -192,13 +192,44 @@ def _open_or_create_private_file(path: Path) -> int:
         return fd
 
 
-def repair_private_file_mode(path: Path) -> None:
-    """Repair an existing private file without following its final symlink."""
+_MAX_SIDECAR_REPLACEMENTS = 3
+
+
+def repair_private_file_mode(path: Path, *, optional_sidecar: bool = False) -> None:
+    """Repair an existing private file without following its final symlink.
+
+    With ``optional_sidecar`` a SQLite sidecar that was unlinked after the
+    existence check (zero link count) raises ``FileNotFoundError`` instead of
+    being repaired, so the caller can skip it. A file replaced at the same path
+    is retried a bounded number of times, then raises ``OSError``.
+    """
+    for _attempt in range(_MAX_SIDECAR_REPLACEMENTS + 1):
+        if _repair_private_file_mode_once(path, optional_sidecar=optional_sidecar):
+            return
+    message = f"private file {path} kept being replaced while its mode was repaired"
+    raise OSError(message)
+
+
+def _repair_private_file_mode_once(path: Path, *, optional_sidecar: bool) -> bool:
+    """Return True when repaired; False when the opened inode was unlinked."""
     fd = _open_existing_private_file(path, writable=False)
     try:
-        apply_private_file_mode(fd, path)
+        entry = os.fstat(fd)
+        unlinked = (
+            optional_sidecar
+            and entry.st_nlink == 0
+            and stat.S_ISREG(entry.st_mode)
+            and (not hasattr(os, "getuid") or entry.st_uid == os.getuid())
+        )
+        if not unlinked:
+            apply_private_file_mode(fd, path)
+            return True
     finally:
         os.close(fd)
+    # The opened inode was unlinked after the existence check. A missing path
+    # raises FileNotFoundError (caller skips it); a replacement at the same path
+    # is retried on its own inode instead of being skipped.
+    return False
 
 
 def ensure_private_file(path: Path) -> tuple[int, int]:
