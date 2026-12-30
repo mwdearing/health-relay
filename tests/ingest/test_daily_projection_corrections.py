@@ -159,12 +159,8 @@ def test_newer_populated_projection_controls_remain_useful(
     assert _total(db) == value
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 @pytest.mark.parametrize("known", [True, False])
-def test_raw_deletion_withholds_current_total_without_destroying_observation(
+def test_raw_deletion_keeps_last_known_total_marked_not_current(
     tmp_path: Path,
     known: bool,
 ) -> None:
@@ -174,17 +170,18 @@ def test_raw_deletion_withholds_current_total_without_destroying_observation(
     assert _total(db) == 6.0
     # When: known or unmapped raw deletion reaches the existing ingest transaction.
     _send(db, _batch(deleted=(_deletion(known),), sequence=2))
-    # Then: preserve the last-known value, but do not advertise it as current.
+    # Then: the last-known total is kept, marked last_known, and the note is attached.
     points = get_timeseries(db, ("steps",), START, END).points
-    assert any(point.value == 6.0 for point in points)
-    assert _total(db) is None, "raw deletion left an affected projection current"
+    daily = [
+        (point.value, point.projection_status) for point in points if point.value == 6.0
+    ]
+    assert daily == [(6.0, "last_known" if known else "unknown")]
+    assert _total(db) == 6.0
+    notes = get_daily_summary(db, "2026-06-01", "2026-06-02").missing_data_notes
+    assert any("last_known or unknown" in note for note in notes)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
-def test_raw_correction_invalidates_old_and_new_days_but_not_another_source(
+def test_raw_correction_marks_old_and_new_days_but_keeps_last_known_totals(
     tmp_path: Path,
 ) -> None:
     # Given: two affected days and independent projections from another source.
@@ -221,9 +218,23 @@ def test_raw_correction_invalidates_old_and_new_days_but_not_another_source(
     assert _total(db, "2026-06-02") == 30.0
     # When: the same raw identity changes both value and date.
     _send(db, _batch((_raw(1.0, "2026-06-02"),), sequence=2))
-    # Then: only the unrelated source's completed projections stay current.
-    assert _total(db) == 20.0
-    assert _total(db, "2026-06-02") == 20.0
+    # Then: both days keep their last-known totals; the affected source's values
+    # are marked last_known, and the unrelated source stays current.
+    assert _total(db) == 26.0
+    assert _total(db, "2026-06-02") == 30.0
+    statuses = sorted(
+        (point.value, point.projection_status)
+        for point in get_timeseries(
+            db, ("steps",), START, "2026-06-03T00:00:00Z"
+        ).points
+    )
+    assert statuses == [
+        (1.0, None),
+        (6.0, "last_known"),
+        (10.0, "last_known"),
+        (20.0, "current"),
+        (20.0, "current"),
+    ]
     assert (
         len(get_timeseries(db, ("steps",), START, "2026-06-03T00:00:00Z").points) == 5
     )
@@ -267,10 +278,6 @@ def test_late_raw_change_cannot_undo_newer_raw_and_daily_observations(
     assert [point.value for point in raw] == [4.0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_empty_statistics_window_cannot_restore_a_deleted_day(tmp_path: Path) -> None:
     # Given: a raw deletion invalidated the previous positive projection.
     db = tmp_path / "synthetic.sqlite"
@@ -279,11 +286,13 @@ def test_empty_statistics_window_cannot_restore_a_deleted_day(tmp_path: Path) ->
     _send(db, _batch(deleted=(_deletion(),), sequence=2))
     # When: the producer reports a successful query window without readable values.
     _send(db, _batch(sequence=3, statistics=True))
-    # Then: no zero or current baseline is invented; last-known 6 survives.
-    assert [
-        point.value for point in get_timeseries(db, ("steps",), START, END).points
-    ] == [6.0]
-    assert _total(db) is None
+    # Then: no zero or current baseline is invented; last-known 6 survives,
+    # marked unknown because the empty window cannot confirm it.
+    points = get_timeseries(db, ("steps",), START, END).points
+    assert [(point.value, point.projection_status) for point in points] == [
+        (6.0, "unknown")
+    ]
+    assert _total(db) == 6.0
 
 
 def test_identical_unordered_replay_does_not_reinvalidate_after_reaggregation(

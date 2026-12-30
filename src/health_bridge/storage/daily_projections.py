@@ -618,6 +618,12 @@ def _delete(
                 if interval.client_record_id == item.client_record_id
             )
         _fence(connection, (owner, code, fingerprint), observation, bounds)
+        admitted = True
+        if old is None and not bounds:
+            # Nothing stored and no interval named: the fence above is the record of
+            # this deletion. Storing a row with empty bounds would never match overlaps.
+            continue
+        start_time, end_time = (old.start_time, old.end_time) if old else bounds[0]
         _save(
             connection,
             owner,
@@ -628,12 +634,11 @@ def _delete(
                 namespace=observation.namespace if comparable and observation else None,
                 sequence=observation.order if comparable and observation else None,
                 fingerprint=fingerprint,
-                start_time=old.start_time if old else "",
-                end_time=old.end_time if old else "",
+                start_time=start_time,
+                end_time=end_time,
                 status="unknown",
             ),
         )
-        admitted = True
     _remember(connection, owner, fingerprint)
     # The raw deletion always applies. Ordering only decides whether
     # the projection changes.

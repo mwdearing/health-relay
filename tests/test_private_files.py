@@ -230,14 +230,21 @@ def test_repair_optional_sidecar_zero_link_inode_is_skipped(
     sidecar.chmod(0o644)
     real_open = private_files._open_existing_private_file  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
 
+    opens: list[Path] = []
+
     def open_then_unlink(path: Path, *, writable: bool) -> int:
+        opens.append(path)
         fd = real_open(path, writable=writable)
-        path.unlink()
+        # Unlink after the open: the opened inode now has zero links, which is the
+        # branch under test. The retry then opens the missing path and must raise.
+        if len(opens) == 1:
+            path.unlink()
         return fd
 
     monkeypatch.setattr(private_files, "_open_existing_private_file", open_then_unlink)
     with pytest.raises(FileNotFoundError):
         _ = repair_private_file_mode(sidecar, optional_sidecar=True)
+    assert len(opens) == 2, "zero-link inode was not retried through the open helper"
 
 
 def test_repair_optional_sidecar_replaced_at_same_path_is_repaired(
