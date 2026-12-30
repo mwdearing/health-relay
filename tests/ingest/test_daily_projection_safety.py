@@ -366,3 +366,27 @@ def test_tombstoned_sample_never_reappears_on_any_surface(
     assert root.current_total(db) == total_after_delete
     assert _points(db) == points_after_delete
     assert all(value != 1.0 for value, _status in _points(db))
+
+
+def test_observation_naming_a_record_from_an_earlier_batch_is_refused_with_reason(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "cross-batch.sqlite"
+    root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=1))
+    # The observation names the raw interval, but its sample went in an earlier batch.
+    full = root.root_batch(
+        (root.raw_sample(), root.daily_sample()), sequence=2, statistics=True
+    )
+    observed = full.model_copy(
+        update={
+            "samples": tuple(
+                item
+                for item in full.samples
+                if item.client_record_id != root.raw_sample().client_record_id
+            )
+        }
+    )
+    with pytest.raises(
+        ProjectionObservationInvalidError, match="no matching sample or deletion"
+    ):
+        root.ingest_root_batch(db, observed)

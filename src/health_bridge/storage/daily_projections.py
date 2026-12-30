@@ -180,7 +180,12 @@ def parse_observations(
                     continue
             elif interval.client_record_id in deleted:
                 continue
-            message = "raw observation interval does not match its record"
+            # Each observation must travel in the same batch as the samples or
+            # deletions it names (the app splits evidence per chunk).
+            message = (
+                "raw observation interval has no matching sample or deletion "
+                "in the same batch"
+            )
             raise ProjectionObservationInvalidError(message)
         observations[key] = observation
     return observations
