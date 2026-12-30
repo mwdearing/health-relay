@@ -7,6 +7,7 @@ import pytest
 
 from health_bridge.queries import get_timeseries
 from health_bridge.storage.catalog import UndeclaredReferenceError
+from health_bridge.storage.daily_projections import ProjectionObservationInvalidError
 from tests.ingest import test_daily_projection_corrections as root
 from tests.mcp.committed_read_support import JSON_OBJECT
 
@@ -170,13 +171,12 @@ def test_incomparable_namespace_cannot_restore_or_overwrite_current_data(
             )
         }
     )
-    root.ingest_root_batch(db, foreign)
-    root.assert_kept_marked(db, 6.0)
-    root.ingest_root_batch(
-        db, root.root_batch((root.daily_sample(7.0),), sequence=2, statistics=True)
-    )
-    root.assert_kept_marked(db, 7.0)
-    assert any(value == 2.0 for value, _ in _points(db))
+    before = _points(db)
+    with pytest.raises(ProjectionObservationInvalidError, match="namespace changed"):
+        root.ingest_root_batch(db, foreign)
+    # Refused before any state changes: the stored total is unchanged.
+    assert _points(db) == before
+    assert root.current_total(db) == 6.0
 
 
 def test_equal_order_chunks_do_not_imply_global_record_admission(

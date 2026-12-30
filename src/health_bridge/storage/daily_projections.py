@@ -186,18 +186,39 @@ def parse_observations(
     return observations
 
 
+def _pin_owner(
+    connection: sqlite3.Connection, owner: int, code: str, namespace: str
+) -> None:
+    """Pin the namespace for (source, type) on first sight; refuse a change.
+
+    There is no reset path yet: a different namespace later is refused with a
+    clear error instead of silently making every later observation incomparable.
+    """
+    _ = connection.execute(
+        "insert into daily_projection_owners values (?, ?, ?) on conflict do nothing",
+        (owner, code, namespace),
+    )
+    row = STRING_ROW.validate_python(
+        connection.execute(
+            """select namespace from daily_projection_owners
+            where source_id=? and type_code=?""",
+            (owner, code),
+        ).fetchone()
+    )
+    if row is None or row[0] != namespace:
+        message = "projection namespace changed for a pinned source and type"
+        raise ProjectionObservationInvalidError(message)
+
+
 def _comparable(
     connection: sqlite3.Connection,
     owner: int,
     code: str,
     observation: Observation | None,
 ) -> bool:
+    """Read-only: True when the observation's namespace matches the pinned one."""
     if observation is None:
         return False
-    _ = connection.execute(
-        "insert into daily_projection_owners values (?, ?, ?) on conflict do nothing",
-        (owner, code, observation.namespace),
-    )
     row = STRING_ROW.validate_python(
         connection.execute(
             """select namespace from daily_projection_owners
@@ -655,6 +676,10 @@ def prepare_batch(
     connection: sqlite3.Connection, batch: HealthBridgeBatchV1
 ) -> HealthBridgeBatchV1:
     observations = parse_observations(batch)
+    for (source, code), observation in observations.items():
+        _pin_owner(
+            connection, source_id(connection, source), code, observation.namespace
+        )
     samples: list[Sample] = []
     for incoming in sorted(batch.samples, key=is_projection):
         sample = incoming.model_copy(

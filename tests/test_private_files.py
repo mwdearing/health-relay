@@ -280,7 +280,9 @@ def test_repair_optional_sidecar_replaced_forever_raises_bounded_error(
     monkeypatch.setattr(
         private_files, "_repair_private_file_mode_once", always_unlinked
     )
-    with pytest.raises(OSError, match="kept being replaced"):
+    with pytest.raises(OSError, match="kept being replaced") as raised:
         private_files.repair_private_file_mode(target, optional_sidecar=True)
+    # Fails closed: a rotated file is not reported as a skippable missing file.
+    assert not isinstance(raised.value, FileNotFoundError)
     max_replacements = 3
     assert calls["n"] == max_replacements + 1

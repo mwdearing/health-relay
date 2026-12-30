@@ -201,14 +201,13 @@ def repair_private_file_mode(path: Path, *, optional_sidecar: bool = False) -> N
     With ``optional_sidecar`` a SQLite sidecar that was unlinked after the
     existence check (zero link count) raises ``FileNotFoundError`` instead of
     being repaired, so the caller can skip it. A file replaced at the same path
-    is retried a bounded number of times, then raises ``OSError``.
+    is retried a bounded number of times, then raises ``OSError``: a repair
+    that cannot be confirmed fails closed rather than being skipped.
     """
     for _attempt in range(_MAX_SIDECAR_REPLACEMENTS + 1):
         if _repair_private_file_mode_once(path, optional_sidecar=optional_sidecar):
             return
     message = f"private file {path} kept being replaced while its mode was repaired"
-    if optional_sidecar:
-        raise FileNotFoundError(message)
     raise OSError(message)
 
 
