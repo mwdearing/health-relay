@@ -107,7 +107,7 @@ INTAKE_CONTEXT_FEATURES: Final = ["upsert", "delete", "link_projection"]
 PAIRING_REDEEM_LIMIT: Final = 5
 # Ceilings for the configurable limits. The pairing budget is the only brute-force
 # guard on pairing redemption, so it cannot be raised without bound.
-MAX_PAIRING_REDEEM_ATTEMPTS: Final = 100
+MAX_PAIRING_REDEEM_ATTEMPTS: Final = 20
 MAX_CONNECTIONS_PER_CLIENT_LIMIT: Final = 64
 PAIRING_REDEEM_WINDOW_SECONDS: Final = 60
 PAIRING_REDEEM_MAX_CLIENTS: Final = 1_024
@@ -339,15 +339,6 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
             window_seconds=INTAKE_CAPABILITIES_RATE_LIMIT_WINDOW_SECONDS,
         )
         self.max_connections: int = max_connections
-        if not 1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT:
-            msg = (
-                "max_connections_per_client must be 1 to "
-                f"{MAX_CONNECTIONS_PER_CLIENT_LIMIT}"
-            )
-            raise ValueError(msg)
-        if not 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS:
-            msg = f"pairing_redeem_attempts must be 1 to {MAX_PAIRING_REDEEM_ATTEMPTS}"
-            raise ValueError(msg)
         self.max_connections_per_client: int = max_connections_per_client
         self.request_deadline_seconds: float = request_deadline_seconds
         self._client_connections: dict[str, int] = {}
@@ -357,6 +348,15 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         )
         if ":" in host:
             self.address_family = socket.AF_INET6
+        if not 1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT:
+            msg = (
+                "max_connections_per_client must be 1 to "
+                f"{MAX_CONNECTIONS_PER_CLIENT_LIMIT}"
+            )
+            raise ValueError(msg)
+        if not 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS:
+            msg = f"pairing_redeem_attempts must be 1 to {MAX_PAIRING_REDEEM_ATTEMPTS}"
+            raise ValueError(msg)
         try:
             super().__init__((host, port), ReceiverRequestHandler)
         except OSError as exc:

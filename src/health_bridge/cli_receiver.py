@@ -214,7 +214,7 @@ INTAKE_ROUTES_DISABLED_MESSAGE: Final = (
 )
 RECEIVER_START_LIMITS_MESSAGE: Final = (
     "Receiver start refused: --max-connections-per-client must be 1 to 64 and "
-    "--pairing-redeem-attempts must be 1 to 100."
+    "--pairing-redeem-attempts must be 1 to 20."
 )
 INTAKE_SMOKE_URL_MESSAGE: Final = (
     "Receiver intake smoke failed: --url must be an http or https URL with a host."
