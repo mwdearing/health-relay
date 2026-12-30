@@ -58,8 +58,12 @@ def test_receiver_holds_lifecycle_lock_while_idle(
             intake_rate_limit_count: int = 60,
             intake_rate_limit_window_seconds: float = 60.0,
             batch_rate_limit_count: int = 120,
+            max_connections_per_client: int = 8,
+            pairing_redeem_attempts: int = 5,
         ) -> None:
             del host, port
+            assert max_connections_per_client == 8
+            assert pairing_redeem_attempts == 5
             assert mailbox_key_store is None
             assert mailbox_connection_store is None
             assert mailbox_worker is None

@@ -12,10 +12,6 @@ RECORD_ROWS: Final = TypeAdapter(list[tuple[str, str, str]])
 FENCE_ROWS: Final = TypeAdapter(list[tuple[str, str]])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_existing_projection_state_gains_order_index_without_changing_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -66,17 +62,13 @@ def test_existing_projection_state_gains_order_index_without_changing_values(
             """select name from sqlite_master where type='index'
             and name='daily_projection_fence_order'""",
         ) == [("daily_projection_fence_order",)]
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(0.0),), sequence=3, statistics=True)
     )
     assert root.current_total(db) == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 @pytest.mark.parametrize("sequence", [10, 2**63, 2**64 - 3])
 def test_newer_indexed_fence_blocks_old_daily_but_allows_new_actual_zero(
     tmp_path: Path, sequence: int
@@ -93,7 +85,7 @@ def test_newer_indexed_fence_blocks_old_daily_but_allows_new_actual_zero(
         db,
         root.root_batch((root.daily_sample(7.0),), sequence=sequence, statistics=True),
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     root.ingest_root_batch(
         db,
         root.root_batch(
