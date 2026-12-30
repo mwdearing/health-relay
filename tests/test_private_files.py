@@ -204,19 +204,47 @@ def test_ensure_private_file_closes_new_fd_when_fstat_fails(
         os.close(opened_fds[0])
 
 
-def test_repair_optional_sidecar_unlinked_after_open_is_skipped(tmp_path: Path) -> None:
+def test_repair_optional_sidecar_missing_path_after_open_raises(tmp_path: Path) -> None:
+    # The path is gone before the repair opens it, so the open itself fails
+    # with FileNotFoundError and the caller skips the optional sidecar.
     sidecar = tmp_path / "health.sqlite-wal"
     _ = sidecar.write_bytes(b"")
     sidecar.chmod(0o644)
     fd = os.open(sidecar, os.O_RDONLY)
     try:
         sidecar.unlink()
-        # Simulate the zero-link case: the inode is gone but the path check
-        # must still refuse to repair it when the sidecar is optional.
         with pytest.raises(FileNotFoundError):
             _ = repair_private_file_mode(sidecar, optional_sidecar=True)
     finally:
         os.close(fd)
+
+
+def test_repair_optional_sidecar_zero_link_inode_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The file is unlinked between the open and the fstat, so the opened inode
+    # has a zero link count. The optional-sidecar branch must raise instead of
+    # repairing it.
+    sidecar = tmp_path / "health.sqlite-wal"
+    _ = sidecar.write_bytes(b"")
+    sidecar.chmod(0o644)
+    real_open = private_files._open_existing_private_file  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+    opens: list[Path] = []
+
+    def open_then_unlink(path: Path, *, writable: bool) -> int:
+        opens.append(path)
+        fd = real_open(path, writable=writable)
+        # Unlink after the open: the opened inode now has zero links, which is the
+        # branch under test. The retry then opens the missing path and must raise.
+        if len(opens) == 1:
+            path.unlink()
+        return fd
+
+    monkeypatch.setattr(private_files, "_open_existing_private_file", open_then_unlink)
+    with pytest.raises(FileNotFoundError):
+        _ = repair_private_file_mode(sidecar, optional_sidecar=True)
+    assert len(opens) == 2, "zero-link inode was not retried through the open helper"
 
 
 def test_repair_optional_sidecar_replaced_at_same_path_is_repaired(
@@ -252,7 +280,9 @@ def test_repair_optional_sidecar_replaced_forever_raises_bounded_error(
     monkeypatch.setattr(
         private_files, "_repair_private_file_mode_once", always_unlinked
     )
-    with pytest.raises(OSError, match="kept being replaced"):
+    with pytest.raises(OSError, match="kept being replaced") as raised:
         private_files.repair_private_file_mode(target, optional_sidecar=True)
+    # Fails closed: a rotated file is not reported as a skippable missing file.
+    assert not isinstance(raised.value, FileNotFoundError)
     max_replacements = 3
     assert calls["n"] == max_replacements + 1

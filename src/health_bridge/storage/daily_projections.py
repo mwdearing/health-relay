@@ -180,10 +180,39 @@ def parse_observations(
                     continue
             elif interval.client_record_id in deleted:
                 continue
-            message = "raw observation interval does not match its record"
+            # Each observation must travel in the same batch as the samples or
+            # deletions it names (the app splits evidence per chunk).
+            message = (
+                "raw observation interval has no matching sample or deletion "
+                "in the same batch"
+            )
             raise ProjectionObservationInvalidError(message)
         observations[key] = observation
     return observations
+
+
+def _pin_owner(
+    connection: sqlite3.Connection, owner: int, code: str, namespace: str
+) -> None:
+    """Pin the namespace for (source, type) on first sight; refuse a change.
+
+    There is no reset path yet: a different namespace later is refused with a
+    clear error instead of silently making every later observation incomparable.
+    """
+    _ = connection.execute(
+        "insert into daily_projection_owners values (?, ?, ?) on conflict do nothing",
+        (owner, code, namespace),
+    )
+    row = STRING_ROW.validate_python(
+        connection.execute(
+            """select namespace from daily_projection_owners
+            where source_id=? and type_code=?""",
+            (owner, code),
+        ).fetchone()
+    )
+    if row is None or row[0] != namespace:
+        message = "projection namespace changed for a pinned source and type"
+        raise ProjectionObservationInvalidError(message)
 
 
 def _comparable(
@@ -192,12 +221,9 @@ def _comparable(
     code: str,
     observation: Observation | None,
 ) -> bool:
+    """Read-only: True when the observation's namespace matches the pinned one."""
     if observation is None:
         return False
-    _ = connection.execute(
-        "insert into daily_projection_owners values (?, ?, ?) on conflict do nothing",
-        (owner, code, observation.namespace),
-    )
     row = STRING_ROW.validate_python(
         connection.execute(
             """select namespace from daily_projection_owners
@@ -210,12 +236,17 @@ def _comparable(
 
 def _save(connection: sqlite3.Connection, owner: int, record: Record) -> None:
     _ = connection.execute(
-        """insert into daily_projection_records values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """insert into daily_projection_records (
+            source_id, type_code, client_record_id, kind, namespace, sequence,
+            fingerprint, start_time, end_time, status)
+        values (
+            :source_id, :type_code, :client_record_id, :kind, :namespace, :sequence,
+            :fingerprint, :start_time, :end_time, :status)
         on conflict(source_id,type_code,client_record_id) do update set
         kind=excluded.kind, namespace=excluded.namespace, sequence=excluded.sequence,
         fingerprint=excluded.fingerprint, start_time=excluded.start_time,
         end_time=excluded.end_time, status=excluded.status""",
-        (owner, *record.model_dump().values()),
+        {"source_id": owner, **record.model_dump()},
     )
 
 
@@ -500,6 +531,10 @@ def _sample(
             sample.client_record_id
         )
     ):
+        # True means "admitted to the batch". The tombstoned sample is not
+        # written: _upsert_samples checks the same tombstone, drops it, and
+        # removes any legacy alias row (storage/records.py). Returning False
+        # here would skip that legacy removal.
         return True
     fingerprint = _fingerprint(sample)
     if observation is None and _seen(connection, owner, fingerprint):
@@ -590,6 +625,21 @@ def _delete(
         if not _admit(old, observation, comparable):
             if observation is None or not comparable:
                 _fence(connection, (owner, code, fingerprint), observation, ())
+            elif (
+                old is not None
+                and old.sequence is not None
+                and not _seen(connection, owner, fingerprint)
+            ):
+                # A stale delete keeps the stored value but marks the overlapping daily
+                # records uncertain. Only the record state it was evaluated against is
+                # marked, so a later observation replaces it and a replay does nothing.
+                _ = connection.execute(
+                    """update daily_projection_records set status='unknown'
+                    where source_id=? and type_code=? and kind='daily'
+                      and sequence=? and start_time<? and end_time>?""",
+                    (owner, code, old.sequence, old.end_time, old.start_time),
+                )
+                _remember(connection, owner, fingerprint)
             continue
         bounds = tuple(
             (row.start_time, row.end_time)
@@ -603,6 +653,12 @@ def _delete(
                 if interval.client_record_id == item.client_record_id
             )
         _fence(connection, (owner, code, fingerprint), observation, bounds)
+        admitted = True
+        if old is None and not bounds:
+            # Nothing stored and no interval named: the fence above is the record of
+            # this deletion. Storing a row with empty bounds would never match overlaps.
+            continue
+        start_time, end_time = (old.start_time, old.end_time) if old else bounds[0]
         _save(
             connection,
             owner,
@@ -613,22 +669,26 @@ def _delete(
                 namespace=observation.namespace if comparable and observation else None,
                 sequence=observation.order if comparable and observation else None,
                 fingerprint=fingerprint,
-                start_time=old.start_time if old else "",
-                end_time=old.end_time if old else "",
+                start_time=start_time,
+                end_time=end_time,
                 status="unknown",
             ),
         )
-        admitted = True
     _remember(connection, owner, fingerprint)
-    # A deletion without an observation cannot be ordered against the projection, so the
-    # raw deletion still applies. Stale observation-bearing deletions are refused.
-    return admitted or not codes or not scoped
+    # The raw deletion always applies. Ordering only decides whether
+    # the projection changes.
+    _ = admitted
+    return True
 
 
 def prepare_batch(
     connection: sqlite3.Connection, batch: HealthBridgeBatchV1
 ) -> HealthBridgeBatchV1:
     observations = parse_observations(batch)
+    for (source, code), observation in observations.items():
+        _pin_owner(
+            connection, source_id(connection, source), code, observation.namespace
+        )
     samples: list[Sample] = []
     for incoming in sorted(batch.samples, key=is_projection):
         sample = incoming.model_copy(
