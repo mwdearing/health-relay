@@ -69,23 +69,42 @@ public enum HealthCatchUpPlanner {
     }
 }
 
-/// Coverage per type: the earliest instant already read and accepted. It only moves
-/// backwards, and only when the caller has accepted the chunk.
+/// Coverage per type: the earliest instant the receiver has accepted. A chunk is only
+/// queued while it waits, and it counts as covered only after `receiverAccepted`.
+/// A queue reset (for example "Reset private sync state") drops queued chunks but
+/// leaves coverage unchanged, so those days are planned again. Coverage only moves
+/// backwards, and repeats are harmless because the receiver drops them by record ID.
 public struct HealthCatchUpProgress: Codable, Equatable, Sendable {
     public private(set) var coveredFrom: [String: Date]
+    public private(set) var queued: [HealthCatchUpChunk]
 
-    public init(coveredFrom: [String: Date] = [:]) {
+    public init(coveredFrom: [String: Date] = [:], queued: [HealthCatchUpChunk] = []) {
         self.coveredFrom = coveredFrom
+        self.queued = queued
     }
 
-    /// Records that `chunk` was accepted. A value newer than the current coverage is
-    /// refused, so the cursor never moves forward, and a repeat is a no-op.
+    /// The chunk was written to the local outbox. It is not covered yet.
+    public mutating func markQueued(_ chunk: HealthCatchUpChunk) {
+        queued.removeAll { $0 == chunk }
+        queued.append(chunk)
+    }
+
+    /// The receiver accepted the chunk's batch. Only now does coverage advance.
+    /// A value newer than the current coverage is refused, so the cursor never
+    /// moves forward. Returns whether coverage changed.
     @discardableResult
-    public mutating func markAccepted(_ chunk: HealthCatchUpChunk) -> Bool {
+    public mutating func receiverAccepted(_ chunk: HealthCatchUpChunk) -> Bool {
+        queued.removeAll { $0 == chunk }
         if let current = coveredFrom[chunk.typeCode], chunk.start >= current {
             return false
         }
         coveredFrom[chunk.typeCode] = chunk.start
         return true
+    }
+
+    /// The local queue was cleared. Queued chunks are dropped and coverage is kept,
+    /// so the planner plans those windows again.
+    public mutating func queueWasReset() {
+        queued.removeAll()
     }
 }

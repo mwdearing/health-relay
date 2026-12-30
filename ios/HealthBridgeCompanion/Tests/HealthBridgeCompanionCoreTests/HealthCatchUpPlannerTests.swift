@@ -88,19 +88,49 @@ final class HealthCatchUpPlannerTests: XCTestCase {
         XCTAssertTrue(chunks.isEmpty)
     }
 
+    func testQueuedChunkIsNotCoveredUntilReceiverAccepts() {
+        var progress = HealthCatchUpProgress()
+        let chunk = HealthCatchUpChunk(typeCode: "steps", start: day("2026-12-09"), end: day("2026-12-16"))
+        progress.markQueued(chunk)
+        XCTAssertNil(progress.coveredFrom["steps"])
+        XCTAssertTrue(progress.receiverAccepted(chunk))
+        XCTAssertEqual(progress.coveredFrom["steps"], day("2026-12-09"))
+        XCTAssertTrue(progress.queued.isEmpty)
+    }
+
+    func testQueueResetKeepsCoverageSoChunksArePlannedAgain() {
+        var progress = HealthCatchUpProgress()
+        let chunk = HealthCatchUpChunk(typeCode: "steps", start: day("2026-12-09"), end: day("2026-12-16"))
+        progress.markQueued(chunk)
+        progress.queueWasReset()
+        XCTAssertNil(progress.coveredFrom["steps"])
+        XCTAssertTrue(progress.queued.isEmpty)
+        let replanned = HealthCatchUpPlanner.plan(
+            typeCodes: ["steps"],
+            historyDepth: .allAvailable,
+            coveredFrom: progress.coveredFrom,
+            now: day("2026-12-16"),
+            floor: day("2026-12-09"),
+            maxDaysPerChunk: 7,
+            maxChunksPerRun: 20,
+            calendar: calendar
+        )
+        XCTAssertTrue(replanned.contains { $0.start == day("2026-12-09") })
+    }
+
     func testProgressNeverMovesForward() {
         var progress = HealthCatchUpProgress()
         let older = HealthCatchUpChunk(typeCode: "steps", start: day("2026-12-09"), end: day("2026-12-16"))
         let newer = HealthCatchUpChunk(typeCode: "steps", start: day("2026-12-16"), end: day("2026-12-23"))
-        XCTAssertTrue(progress.markAccepted(older))
-        XCTAssertFalse(progress.markAccepted(newer))
+        XCTAssertTrue(progress.receiverAccepted(older))
+        XCTAssertFalse(progress.receiverAccepted(newer))
         XCTAssertEqual(progress.coveredFrom["steps"], day("2026-12-09"))
     }
 
     func testProgressRepeatAcceptedChunkIsNoOp() {
         var progress = HealthCatchUpProgress()
         let chunk = HealthCatchUpChunk(typeCode: "steps", start: day("2026-12-09"), end: day("2026-12-16"))
-        XCTAssertTrue(progress.markAccepted(chunk))
-        XCTAssertFalse(progress.markAccepted(chunk))
+        XCTAssertTrue(progress.receiverAccepted(chunk))
+        XCTAssertFalse(progress.receiverAccepted(chunk))
     }
 }
