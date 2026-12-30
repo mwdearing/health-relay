@@ -302,6 +302,7 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         batch_rate_limit_count: int = BATCH_RATE_LIMIT_COUNT,
         max_connections: int = MAX_CONCURRENT_CONNECTIONS,
         max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+        pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
         request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS,
         rejection_counter: RejectionCounter | None = None,
     ) -> None:
@@ -321,7 +322,9 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         )
         self.mailbox_worker: MailboxRuntimeWorker | None = mailbox_worker
         self.pairing_redeem_limiter: PairingRedeemRateLimiter = (
-            PairingRedeemRateLimiter()
+            PairingRedeemRateLimiter(
+                max_attempts=pairing_redeem_attempts,
+            )
         )
         self.intake_limiter: IntakeRateLimiter = IntakeRateLimiter(
             max_batches=intake_rate_limit_count,
