@@ -8,6 +8,8 @@ import typer
 from health_bridge.launchd import LaunchdServiceError
 from health_bridge.receiver.server import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    MAX_CONNECTIONS_PER_CLIENT,
+    PAIRING_REDEEM_LIMIT,
     ReceiverBindError,
 )
 from health_bridge.receiver.transports import ReceiverTransport
@@ -48,6 +50,8 @@ class ReceiverServer(Protocol):
         intake_context_enabled: bool,
         request_timeout_seconds: float,
         on_listening: Callable[[str, int], None],
+        max_connections_per_client: int,
+        pairing_redeem_attempts: int,
     ) -> None: ...
 
 
@@ -61,6 +65,8 @@ class ReceiverStartOptions:
     service_config: Path | None
     intake_context_enabled: bool = False
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT
+    pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +152,8 @@ def run_receiver_start(
             intake_context_enabled=options.intake_context_enabled,
             request_timeout_seconds=options.request_timeout_seconds,
             on_listening=announce,
+            max_connections_per_client=options.max_connections_per_client,
+            pairing_redeem_attempts=options.pairing_redeem_attempts,
         )
     except ReceiverBindError as exc:
         typer.echo(str(exc), err=True)
