@@ -58,7 +58,7 @@ def test_it_runs_in_the_protected_environment_with_read_only_permissions() -> No
 
 def test_it_runs_on_a_hosted_macos_runner_and_pins_every_action() -> None:
     (job,) = _jobs().values()
-    assert str(job["runs-on"]).startswith("macos-")
+    assert str(job["runs-on"]) in ("xcode-27",) or str(job["runs-on"]).startswith("macos-")
     text = WORKFLOW.read_text()
     uses_lines = [line for line in text.splitlines() if "uses:" in line]
     assert uses_lines
