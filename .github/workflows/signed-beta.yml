@@ -34,7 +34,7 @@ concurrency:
 jobs:
   signed-beta:
     name: Signed archive and upload
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 60

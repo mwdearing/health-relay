@@ -67,7 +67,7 @@ jobs:
     name: Swift build and tests (macOS)
     needs: changes
     if: needs.changes.outputs.ios == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     defaults:
       run:
