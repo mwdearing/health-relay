@@ -7,9 +7,11 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
+import typer
 
 from health_bridge.cli_receiver import (
     _intake_url_unusable_reason,
+    _refuse_lock_on_database_path,
     _validate_private_secret_output_path,
 )
 
@@ -43,5 +45,16 @@ def test_missing_and_regular_destinations_are_accepted(tmp_path: Path) -> None:
     _ = _validate_private_secret_output_path(tmp_path / "new.secret", db=db)
 
     existing = tmp_path / "old.secret"
-    existing.write_text("prefix.secret\n", encoding="utf-8")
+    _ = existing.write_text("prefix.secret\n", encoding="utf-8")
     _ = _validate_private_secret_output_path(existing, db=db)
+
+
+def test_lock_path_that_is_the_database_is_refused(tmp_path: Path) -> None:
+    output_secret = tmp_path / "token.secret"
+    db = tmp_path / "token.secret.rotation.lock"
+    with pytest.raises(typer.Exit):
+        _refuse_lock_on_database_path(output_secret, db=db)
+
+
+def test_lock_path_elsewhere_is_accepted(tmp_path: Path) -> None:
+    _refuse_lock_on_database_path(tmp_path / "token.secret", db=tmp_path / "h.sqlite")
