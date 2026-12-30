@@ -6,6 +6,7 @@ from pydantic import TypeAdapter
 
 from health_bridge.contract import HealthBridgeBatchV1
 from health_bridge.storage.catalog import source_id
+from health_bridge.storage.daily_projections import OBSERVATION_PREFIX
 from health_bridge.storage.tombstones import delete_active_record, upsert_deleted_record
 from health_bridge.timeseries_catalog import (
     canonical_deleted_sample_client_record_id,
@@ -78,7 +79,7 @@ def upsert_sync_state(
             deleted_at=deleted_record.deleted_at,
         )
     for cursor in batch.sync.cursors:
-        if cursor.cursor_kind.startswith("daily_projection_observation:"):
+        if cursor.cursor_kind.startswith(OBSERVATION_PREFIX):
             continue
         if (
             cursor.source_key in stale_sleep_reset_source_keys
