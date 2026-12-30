@@ -909,6 +909,11 @@ def _validate_private_secret_output_path(path: Path, *, db: Path) -> None:
         raise OSError(msg)
     if path.is_dir():
         raise IsADirectoryError(str(path))
+    # A FIFO or device would block the rotation prefix read indefinitely, so only
+    # a regular file (or no file yet) is accepted as a destination.
+    if path.exists() and not stat.S_ISREG(path.lstat().st_mode):
+        msg = f"refusing to write private token file to a non-regular file: {path}"
+        raise OSError(msg)
 
 
 def _refuse_receiver_database_destination(path: Path, *, db: Path) -> None:
@@ -3159,6 +3164,10 @@ def _intake_url_unusable_reason(url: str) -> str | None:
         return "it has no host"
     if not INTAKE_SMOKE_HOST_PATTERN.fullmatch(host):
         return "the host holds characters a request cannot carry"
+    if parsed.query or parsed.fragment:
+        # The capabilities path is appended as raw text, so a query or fragment
+        # would swallow it and setup would register a producer for a bad URL.
+        return "it has a query or fragment"
     return None
 
 
