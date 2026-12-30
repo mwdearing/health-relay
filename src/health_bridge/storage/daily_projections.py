@@ -531,6 +531,10 @@ def _sample(
             sample.client_record_id
         )
     ):
+        # True means "admitted to the batch". The tombstoned sample is not
+        # written: _upsert_samples checks the same tombstone, drops it, and
+        # removes any legacy alias row (storage/records.py). Returning False
+        # here would skip that legacy removal.
         return True
     fingerprint = _fingerprint(sample)
     if observation is None and _seen(connection, owner, fingerprint):
