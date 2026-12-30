@@ -2778,7 +2778,9 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
             "--pairing-redeem-attempts",
             help=(
                 "Pairing redeem attempts allowed per peer address per minute. "
-                "Behind `tailscale serve` all devices share this budget. At least 1."
+                "Behind `tailscale serve` all devices share this budget. At least 1. "
+                "A higher value weakens brute-force protection on pairing redemption; "
+                "keep the default unless a proxied household needs more."
             ),
         ),
     ] = PAIRING_REDEEM_LIMIT,
