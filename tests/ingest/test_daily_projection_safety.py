@@ -346,3 +346,23 @@ def test_changed_unordered_raw_cannot_allow_lower_order_new_projection_identity(
         db, root.root_batch((alternate,), sequence=4, statistics=True)
     )
     root.assert_kept_marked(db, 6.0)
+
+
+@pytest.mark.parametrize("legacy_row_first", [False, True])
+def test_tombstoned_sample_never_reappears_on_any_surface(
+    tmp_path: Path, legacy_row_first: bool
+) -> None:
+    db = tmp_path / "tombstone.sqlite"
+    if legacy_row_first:
+        root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=1))
+    root.ingest_root_batch(
+        db, root.root_batch(deleted=(root.raw_deletion(),), sequence=2)
+    )
+    rows_after_delete = _sample_row_count(db)
+    total_after_delete = root.current_total(db)
+    points_after_delete = _points(db)
+    root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=3))
+    assert _sample_row_count(db) == rows_after_delete == 0
+    assert root.current_total(db) == total_after_delete
+    assert _points(db) == points_after_delete
+    assert all(value != 1.0 for value, _status in _points(db))
