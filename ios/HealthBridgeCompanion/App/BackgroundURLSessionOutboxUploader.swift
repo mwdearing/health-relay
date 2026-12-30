@@ -766,11 +766,67 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
             } catch {
                 continue
             }
-            let accepted = finalizationOutcome == .retired
+            // A quarantined item is out of the FIFO, so the next one can be sent.
+            let accepted = finalizationOutcome == .retired || finalizationOutcome == .quarantined
             let systemCompletionHandler = eventFinalizationCoordinator.complete(record.taskID)
             if accepted {
                 await scheduleNextDirectUploadIfPossible()
             }
+            Self.dispatchCompletionHandler(systemCompletionHandler)
+        }
+        await reconcileOrphanedOwnershipRecords()
+    }
+
+    /// Task IDs absent from the session on the last pass; see `confirmedOrphans`.
+    private var previouslySuspectedOrphanTaskIDs = Set<Int>()
+
+    /// Drops ledger records whose completion could not be saved and whose task is gone from the
+    /// session. Without this a failed save leaves the ledger non-empty on every launch, which
+    /// blocks scheduling, cancellation certification, reset and reconnect.
+    @MainActor
+    private func reconcileOrphanedOwnershipRecords() async {
+        guard let taskOwnershipStore,
+              let candidates = try? taskOwnershipStore.records().filter({ $0.completion == nil }),
+              !candidates.isEmpty else {
+            return
+        }
+        // If the session cannot be enumerated, keep every record.
+        guard let liveTasks = await tasks(
+            in: session,
+            coordinator: eventFinalizationCoordinator
+        ) else {
+            return
+        }
+        let (orphans, suspected) = BackgroundUploadLedgerReconciler.confirmedOrphans(
+            records: candidates,
+            liveTaskIDs: Set(liveTasks.map(\.taskIdentifier)),
+            previouslySuspected: previouslySuspectedOrphanTaskIDs
+        )
+        previouslySuspectedOrphanTaskIDs = suspected
+        for orphan in orphans {
+            // A callback may have saved its completion while the session was enumerated.
+            guard let current = try? taskOwnershipStore.record(forTaskID: orphan.taskID),
+                  current.completion == nil else {
+                continue
+            }
+            await cancellationBarrier.complete(orphan.taskID)
+            // The barrier await suspends, so a callback may have saved its completion since the
+            // check above. Remove only while the record still has none; otherwise that callback
+            // finalizes it.
+            do {
+                guard try taskOwnershipStore.removeIfCompletionUnrecorded(
+                    taskID: orphan.taskID
+                ) else {
+                    continue
+                }
+            } catch {
+                // The record stays for a later retry, but the system's completion handler must
+                // still be dispatched now, or it is leaked.
+                let systemCompletionHandler = eventFinalizationCoordinator.complete(orphan.taskID)
+                Self.dispatchCompletionHandler(systemCompletionHandler)
+                continue
+            }
+            let systemCompletionHandler = eventFinalizationCoordinator.complete(orphan.taskID)
             Self.dispatchCompletionHandler(systemCompletionHandler)
         }
     }
@@ -879,6 +935,7 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
             statusCode: statusCode,
             hadTransportError: error != nil,
             sleepMinimumResetEpoch: minimumResetEpoch,
+            responseErrorCode: PermanentUploadRejection.errorCode(fromResponseBody: responseBody),
             retryAfterSeconds: retryAfterSeconds
         )
         let completionMetadataPersisted: Bool
@@ -913,7 +970,8 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                 }
             }
             guard ownershipFinalized else { return }
-            let accepted = finalizationOutcome == .retired
+            // A quarantined item is out of the FIFO, so the next one can be sent.
+            let accepted = finalizationOutcome == .retired || finalizationOutcome == .quarantined
             let systemCompletionHandler = finalizationCoordinator.complete(taskID)
             if accepted {
                 await self.scheduleNextDirectUploadIfPossible()
@@ -960,6 +1018,20 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                         )
                     // A replayed successful callback may follow durable payload retirement.
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .accepted)
+                },
+                quarantine: { itemID, rejection, statusCode in
+                    let outcome = try outbox.quarantineItemReturningCheckpoint(
+                        id: itemID,
+                        reason: rejection,
+                        statusCode: statusCode
+                    )
+                    if let outcome, let bindingID = settingsStore.receiverBindingID {
+                        try self.directCursorFinalizer(outbox: outbox).completeAfterQuarantine(
+                            outcome,
+                            receiverBindingID: bindingID
+                        )
+                    }
+                    outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .rejected)
                 }
             )
             if outcome == .retained {
