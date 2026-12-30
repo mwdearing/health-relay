@@ -82,6 +82,8 @@ from health_bridge.receiver.pairing_setup_page import render_pairing_setup_page
 from health_bridge.receiver.server import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     INTAKE_CONTEXT_CAPABILITIES_PATH,
+    MAX_CONNECTIONS_PER_CLIENT,
+    PAIRING_REDEEM_LIMIT,
     serve_receiver,
 )
 from health_bridge.receiver.tokens import (
@@ -207,6 +209,9 @@ INTAKE_ACTIVATION_FAILURE_MESSAGE: Final = (
 INTAKE_ROUTES_DISABLED_MESSAGE: Final = (
     "Receiver intake routes are not enabled on this receiver. Restart it with "
     "--enable-intake-context to serve the intake-context routes."
+)
+RECEIVER_START_LIMITS_MESSAGE: Final = (
+    "Receiver start refused: the connection and pairing limits must be at least 1."
 )
 INTAKE_SMOKE_URL_MESSAGE: Final = (
     "Receiver intake smoke failed: --url must be an http or https URL with a host."
@@ -2753,8 +2758,32 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
             ),
         ),
     ] = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    max_connections_per_client: Annotated[
+        int,
+        typer.Option(
+            "--max-connections-per-client",
+            help=(
+                "Open connections allowed per peer address. Behind `tailscale serve` "
+                "every device shares one peer address, so raise this for a household. "
+                "At least 1."
+            ),
+        ),
+    ] = MAX_CONNECTIONS_PER_CLIENT,
+    pairing_redeem_attempts: Annotated[
+        int,
+        typer.Option(
+            "--pairing-redeem-attempts",
+            help=(
+                "Pairing redeem attempts allowed per peer address per minute. "
+                "Behind `tailscale serve` all devices share this budget. At least 1."
+            ),
+        ),
+    ] = PAIRING_REDEEM_LIMIT,
 ) -> None:
     _validate_request_timeout(request_timeout)
+    if max_connections_per_client < 1 or pairing_redeem_attempts < 1:
+        typer.echo(RECEIVER_START_LIMITS_MESSAGE, err=True)
+        raise typer.Exit(code=1)
     run_receiver_start(
         ReceiverStartOptions(
             db=db,
@@ -2765,6 +2794,8 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
             service_config=service_config,
             intake_context_enabled=enable_intake_context,
             request_timeout_seconds=request_timeout,
+            max_connections_per_client=max_connections_per_client,
+            pairing_redeem_attempts=pairing_redeem_attempts,
         ),
         ReceiverStartDependencies(
             load_service_config=load_runnable_launch_agent_request,

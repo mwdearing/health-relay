@@ -9,8 +9,8 @@ def test_default_pairing_redeem_cap_is_unchanged(tmp_path: Path) -> None:
     server = build_receiver_server(tmp_path / "receiver.sqlite", "127.0.0.1", 0)
     try:
         limiter = server.pairing_redeem_limiter
-        assert all(limiter.allow("10.0.0.2") for _ in range(5))
-        assert not limiter.allow("10.0.0.2")
+        assert all(limiter.allow("198.51.100.2") for _ in range(5))
+        assert not limiter.allow("198.51.100.2")
     finally:
         server.server_close()
 
@@ -27,7 +27,7 @@ def test_raised_pairing_redeem_cap_admits_more_attempts(tmp_path: Path) -> None:
     )
     try:
         limiter = raised.pairing_redeem_limiter
-        assert all(limiter.allow("10.0.0.2") for _ in range(9))
-        assert not limiter.allow("10.0.0.2")
+        assert all(limiter.allow("198.51.100.2") for _ in range(9))
+        assert not limiter.allow("198.51.100.2")
     finally:
         raised.server_close()

@@ -1215,6 +1215,8 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     intake_rate_limit_count: int = INTAKE_RATE_LIMIT_COUNT,
     intake_rate_limit_window_seconds: float = INTAKE_RATE_LIMIT_WINDOW_SECONDS,
     batch_rate_limit_count: int = BATCH_RATE_LIMIT_COUNT,
+    max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+    pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
 ) -> ReceiverHTTPServer:
     initialize_database(db_path)
     return ReceiverHTTPServer(
@@ -1229,6 +1231,8 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
         intake_rate_limit_count=intake_rate_limit_count,
         intake_rate_limit_window_seconds=intake_rate_limit_window_seconds,
         batch_rate_limit_count=batch_rate_limit_count,
+        max_connections_per_client=max_connections_per_client,
+        pairing_redeem_attempts=pairing_redeem_attempts,
     )
 
 
@@ -1276,6 +1280,8 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
     intake_context_enabled: bool = False,
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     on_listening: Callable[[str, int], None] | None = None,
+    max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+    pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
 ) -> None:
     worker = (
         MailboxRuntimeWorker(db_path=db_path, mailbox_root=mailbox_root)
@@ -1292,6 +1298,8 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
             mailbox_worker=worker,
             intake_context_enabled=intake_context_enabled,
             request_timeout_seconds=request_timeout_seconds,
+            max_connections_per_client=max_connections_per_client,
+            pairing_redeem_attempts=pairing_redeem_attempts,
         ) as server,
         database_lifecycle_lock(db_path, exclusive=False, create=False),
     ):
