@@ -83,6 +83,8 @@ from health_bridge.receiver.server import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     INTAKE_CONTEXT_CAPABILITIES_PATH,
     MAX_CONNECTIONS_PER_CLIENT,
+    MAX_CONNECTIONS_PER_CLIENT_LIMIT,
+    MAX_PAIRING_REDEEM_ATTEMPTS,
     PAIRING_REDEEM_LIMIT,
     serve_receiver,
 )
@@ -211,7 +213,8 @@ INTAKE_ROUTES_DISABLED_MESSAGE: Final = (
     "--enable-intake-context to serve the intake-context routes."
 )
 RECEIVER_START_LIMITS_MESSAGE: Final = (
-    "Receiver start refused: the connection and pairing limits must be at least 1."
+    "Receiver start refused: --max-connections-per-client must be 1 to 64 and "
+    "--pairing-redeem-attempts must be 1 to 100."
 )
 INTAKE_SMOKE_URL_MESSAGE: Final = (
     "Receiver intake smoke failed: --url must be an http or https URL with a host."
@@ -2781,7 +2784,10 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
     ] = PAIRING_REDEEM_LIMIT,
 ) -> None:
     _validate_request_timeout(request_timeout)
-    if max_connections_per_client < 1 or pairing_redeem_attempts < 1:
+    if not (
+        1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT
+        and 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS
+    ):
         typer.echo(RECEIVER_START_LIMITS_MESSAGE, err=True)
         raise typer.Exit(code=1)
     run_receiver_start(
