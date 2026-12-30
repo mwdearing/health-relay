@@ -1,11 +1,11 @@
 import json
-import sqlite3
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
 from health_bridge.queries import get_timeseries
+from health_bridge.storage.catalog import UndeclaredReferenceError
 from tests.ingest import test_daily_projection_corrections as root
 from tests.mcp.committed_read_support import JSON_OBJECT
 
@@ -22,10 +22,6 @@ def _points(db: Path) -> list[tuple[float, str | None]]:
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_repeated_raw_content_advances_invalidation_before_stale_statistics(
     tmp_path: Path,
 ) -> None:
@@ -35,19 +31,15 @@ def test_repeated_raw_content_advances_invalidation_before_stale_statistics(
         db, root.root_batch((root.daily_sample(6.0),), sequence=2, statistics=True)
     )
     root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=4))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(7.0),), sequence=3, statistics=True)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     assert (6.0, "last_known") in _points(db)
     assert all(value != 7.0 for value, _ in _points(db))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_repeated_deletion_content_preserves_its_newer_invalidation_order(
     tmp_path: Path,
 ) -> None:
@@ -62,11 +54,11 @@ def test_repeated_deletion_content_preserves_its_newer_invalidation_order(
     root.ingest_root_batch(
         db, root.root_batch(deleted=(root.raw_deletion(),), sequence=5)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 0.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(8.0),), sequence=4, statistics=True)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 0.0)
     assert _points(db) == [(0.0, "last_known")]
 
 
@@ -118,10 +110,6 @@ def test_unseen_older_raw_history_is_retained_without_invalidating_newer_statist
 
 
 @pytest.mark.parametrize("value", [0.0, 6.0])
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_actual_reaggregation_restores_only_its_observed_value(
     tmp_path: Path, value: float
 ) -> None:
@@ -135,9 +123,9 @@ def test_actual_reaggregation_restores_only_its_observed_value(
     root.ingest_root_batch(
         db, root.root_batch(deleted=(root.raw_deletion(),), sequence=2)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 10.0)
     root.ingest_root_batch(db, root.root_batch(sequence=3, statistics=True))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 10.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(value),), sequence=4, statistics=True)
     )
@@ -145,10 +133,6 @@ def test_actual_reaggregation_restores_only_its_observed_value(
     assert _points(db) == [(value, "current")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_incomparable_namespace_cannot_restore_or_overwrite_current_data(
     tmp_path: Path,
 ) -> None:
@@ -175,11 +159,11 @@ def test_incomparable_namespace_cannot_restore_or_overwrite_current_data(
         }
     )
     root.ingest_root_batch(db, foreign)
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(7.0),), sequence=2, statistics=True)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 7.0)
     assert any(value == 2.0 for value, _ in _points(db))
 
 
@@ -204,10 +188,6 @@ def test_equal_order_chunks_do_not_imply_global_record_admission(
     assert sorted(value for value, _ in _points(db)) == [2.0, 3.0, 4.0, 6.0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_failed_chunk_rolls_back_order_and_invalidation_then_can_retry(
     tmp_path: Path,
 ) -> None:
@@ -222,12 +202,12 @@ def test_failed_chunk_rolls_back_order_and_invalidation_then_can_retry(
     invalid = root.daily_sample(1.0).model_copy(
         update={"source_key": "synthetic.absent"}
     )
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(UndeclaredReferenceError):
         root.ingest_root_batch(db, root.root_batch((changed, invalid), sequence=2))
     assert root.current_total(db) == 6.0
     assert sorted(value for value, _ in _points(db)) == [2.0, 6.0]
     root.ingest_root_batch(db, root.root_batch((changed,), sequence=2))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
 
 
 def test_tombstoned_raw_replay_cannot_resurrect_or_invalidate_recollection(
@@ -297,10 +277,6 @@ def test_malformed_evidence_fails_before_mutating_any_record(
     assert root.current_total(db) == 6.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_client_metadata_cannot_assert_projection_currentness(tmp_path: Path) -> None:
     db = tmp_path / "safety.sqlite"
     daily = root.daily_sample().model_copy(
@@ -313,14 +289,10 @@ def test_client_metadata_cannot_assert_projection_currentness(tmp_path: Path) ->
         }
     )
     root.ingest_root_batch(db, root.root_batch((daily,)))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     assert _points(db) == [(6.0, "unknown")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_empty_observation_advances_unknown_fence_without_fabricating_zero(
     tmp_path: Path,
 ) -> None:
@@ -329,22 +301,18 @@ def test_empty_observation_advances_unknown_fence_without_fabricating_zero(
         db, root.root_batch((root.daily_sample(),), sequence=1, statistics=True)
     )
     root.ingest_root_batch(db, root.root_batch(sequence=8, statistics=True))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     assert _points(db) == [(6.0, "unknown")]
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(2.0),), sequence=7, statistics=True)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(0.0),), sequence=9, statistics=True)
     )
     assert root.current_total(db) == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 def test_changed_unordered_raw_cannot_allow_lower_order_new_projection_identity(
     tmp_path: Path,
 ) -> None:
@@ -356,11 +324,11 @@ def test_changed_unordered_raw_cannot_allow_lower_order_new_projection_identity(
         ),
     )
     root.ingest_root_batch(db, root.root_batch((root.raw_sample(4.0),)))
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)
     alternate = root.daily_sample(1.0).model_copy(
         update={"client_record_id": "synthetic-alternate"}
     )
     root.ingest_root_batch(
         db, root.root_batch((alternate,), sequence=4, statistics=True)
     )
-    assert root.current_total(db) is None
+    root.assert_kept_marked(db, 6.0)

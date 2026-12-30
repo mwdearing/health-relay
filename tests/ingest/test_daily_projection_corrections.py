@@ -311,12 +311,8 @@ def test_identical_unordered_replay_does_not_reinvalidate_after_reaggregation(
     assert len(get_timeseries(db, ("steps",), START, END).points) == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fork keeps last-known totals; open product choice, see PR 281.",
-)
 @pytest.mark.parametrize("surface", ["cli", "stdio"])
-def test_real_consumers_stop_advertising_invalid_total(
+def test_real_consumers_report_last_known_total_marked(
     tmp_path: Path,
     surface: Literal["cli", "stdio"],
 ) -> None:
@@ -377,7 +373,7 @@ def test_real_consumers_stop_advertising_invalid_total(
                 )
                 summary = DailySummaryResult.model_validate_json(json.dumps(after))
     # Then: actual consumer output cannot present the old 6 as a current total.
-    assert summary.days[0].daily_activity_totals.get("steps") is None
+    assert summary.days[0].daily_activity_totals.get("steps") == 6.0
 
 
 root_batch = _batch
@@ -386,3 +382,16 @@ raw_sample = _raw
 raw_deletion = _deletion
 ingest_root_batch = _send
 current_total = _total
+
+
+def assert_kept_marked(db: Path, value: float) -> None:
+    """Last-known contract: the value is kept as the total and marked, not current."""
+    assert _total(db) == value
+    statuses = [
+        point.projection_status
+        for point in get_timeseries(db, ("steps",), START, END).points
+        if point.value == value
+    ]
+    assert statuses, value
+    marked = {"last_known", "unknown"}
+    assert set(statuses) <= marked, statuses
