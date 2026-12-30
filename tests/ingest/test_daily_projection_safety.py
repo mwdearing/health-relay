@@ -1,6 +1,7 @@
 import json
+import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 
@@ -8,6 +9,17 @@ from health_bridge.queries import get_timeseries
 from health_bridge.storage.catalog import UndeclaredReferenceError
 from tests.ingest import test_daily_projection_corrections as root
 from tests.mcp.committed_read_support import JSON_OBJECT
+
+
+def _sample_row_count(db: Path) -> int:
+    connection = sqlite3.connect(db)
+    try:
+        row = cast(
+            "tuple[int]", connection.execute("select count(*) from samples").fetchone()
+        )
+        return row[0]
+    finally:
+        connection.close()
 
 
 def _points(db: Path) -> list[tuple[float, str | None]]:
@@ -226,7 +238,9 @@ def test_tombstoned_raw_replay_cannot_resurrect_or_invalidate_recollection(
     root.ingest_root_batch(
         db, root.root_batch((root.daily_sample(0.0),), sequence=3, statistics=True)
     )
+    rows_after_delete = _sample_row_count(db)
     root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=4))
+    assert _sample_row_count(db) == rows_after_delete
     assert root.current_total(db) == 0.0
     assert _points(db) == [(0.0, "current")]
 

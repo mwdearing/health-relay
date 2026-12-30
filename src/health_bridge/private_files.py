@@ -207,6 +207,8 @@ def repair_private_file_mode(path: Path, *, optional_sidecar: bool = False) -> N
         if _repair_private_file_mode_once(path, optional_sidecar=optional_sidecar):
             return
     message = f"private file {path} kept being replaced while its mode was repaired"
+    if optional_sidecar:
+        raise FileNotFoundError(message)
     raise OSError(message)
 
 

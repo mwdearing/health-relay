@@ -210,12 +210,17 @@ def _comparable(
 
 def _save(connection: sqlite3.Connection, owner: int, record: Record) -> None:
     _ = connection.execute(
-        """insert into daily_projection_records values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """insert into daily_projection_records (
+            source_id, type_code, client_record_id, kind, namespace, sequence,
+            fingerprint, start_time, end_time, status)
+        values (
+            :source_id, :type_code, :client_record_id, :kind, :namespace, :sequence,
+            :fingerprint, :start_time, :end_time, :status)
         on conflict(source_id,type_code,client_record_id) do update set
         kind=excluded.kind, namespace=excluded.namespace, sequence=excluded.sequence,
         fingerprint=excluded.fingerprint, start_time=excluded.start_time,
         end_time=excluded.end_time, status=excluded.status""",
-        (owner, *record.model_dump().values()),
+        {"source_id": owner, **record.model_dump()},
     )
 
 
