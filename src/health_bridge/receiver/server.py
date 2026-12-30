@@ -1215,6 +1215,21 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
             return
 
 
+def _validate_connection_limits(
+    max_connections_per_client: int,
+    pairing_redeem_attempts: int,
+) -> None:
+    if not 1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT:
+        msg = (
+            "max_connections_per_client must be 1 to "
+            f"{MAX_CONNECTIONS_PER_CLIENT_LIMIT}"
+        )
+        raise ValueError(msg)
+    if not 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS:
+        msg = f"pairing_redeem_attempts must be 1 to {MAX_PAIRING_REDEEM_ATTEMPTS}"
+        raise ValueError(msg)
+
+
 def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     db_path: Path,
     host: str,
@@ -1231,6 +1246,8 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
     pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
 ) -> ReceiverHTTPServer:
+    # Refuse out-of-range limits before the database is touched.
+    _validate_connection_limits(max_connections_per_client, pairing_redeem_attempts)
     initialize_database(db_path)
     return ReceiverHTTPServer(
         host=host,
