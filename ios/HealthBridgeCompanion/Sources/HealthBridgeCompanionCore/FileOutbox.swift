@@ -2521,7 +2521,7 @@ public final class FileOutbox {
         directory.appendingPathComponent(id).appendingPathExtension("staged")
     }
 
-    private func finalPayloadURL(for id: String) -> URL {
+    func finalPayloadURL(for id: String) -> URL {
         directory.appendingPathComponent(id).appendingPathExtension("json")
     }
 
