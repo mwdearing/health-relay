@@ -8,9 +8,15 @@ final class ProjectionMalformedCursorTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = try FileOutbox(directory: directory)
+        let dayStart = Date(timeIntervalSince1970: 0)
+        let dayEnd = Date(timeIntervalSince1970: 86_400)
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: "steps", dayStart: dayStart, dayEnd: dayEnd, value: 1, isComplete: true,
+            timeZoneIdentifier: "UTC"
+        )
         let base = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
-            aggregates: [], typeCodes: [], windowStart: Date(timeIntervalSince1970: 0),
-            windowEnd: Date(timeIntervalSince1970: 86_400), generatedAt: Date(timeIntervalSince1970: 86_400)
+            aggregates: [aggregate], typeCodes: ["steps"], windowStart: dayStart,
+            windowEnd: dayEnd, generatedAt: dayEnd
         ))
         let malformed = HealthBridgeBatchV1(
             generatedAt: base.generatedAt, exportWindow: base.exportWindow,
