@@ -72,7 +72,7 @@ def _protect_database_files(db_path: Path) -> tuple[int, int]:
         if not sidecar.exists() and not sidecar.is_symlink():
             continue
         try:
-            repair_private_file_mode(sidecar)
+            repair_private_file_mode(sidecar, optional_sidecar=True)
         except FileNotFoundError:
             continue
     return identity
