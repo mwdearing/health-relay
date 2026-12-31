@@ -1337,23 +1337,17 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             }
         )
 
-        let timingStart = ContinuousClock.now
         let bootstrapTask = Task { @MainActor in
             await viewModel.bootstrap()
         }
         await fulfillment(of: [cleanupStarted], timeout: 30)
-        print("TIMING cleanup started after \(timingStart.duration(to: ContinuousClock.now))")
 
-        let resetRequested = ContinuousClock.now
         let resetReturned = expectation(description: "confirmed reset returned")
         let resetTask = Task { @MainActor in
             await viewModel.clearPendingOutbox()
-            print("TIMING reset returned after \(resetRequested.duration(to: ContinuousClock.now))")
             resetReturned.fulfill()
         }
         await fulfillment(of: [cleanupCancelled, resetReturned], timeout: 30)
-        print("TIMING cleanup cancelled and reset awaited after \(resetRequested.duration(to: ContinuousClock.now))")
-        print("TIMING cleanup released at \(timingStart.duration(to: ContinuousClock.now))")
         blockingCleanup.release()
         await resetTask.value
         await bootstrapTask.value
