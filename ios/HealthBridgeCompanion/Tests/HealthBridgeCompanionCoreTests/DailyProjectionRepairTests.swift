@@ -3,6 +3,111 @@ import XCTest
 @testable import HealthBridgeCompanionCore
 
 final class DailyProjectionRepairTests: XCTestCase {
+    // Acknowledgement must use the zone the producer recorded for the window, not
+    // the device's current zone. The sample omits time_zone_identifier, so only the
+    // stored zone can place its day boundary. Fixed instant: 2026-01-15T03:00Z is
+    // January 14 in America/Chicago and January 15 in UTC; the producer zone is chosen
+    // so it differs from the machine's current zone, which makes the test discriminate.
+    func testAcknowledgementUsesProducerZoneWhenSampleOmitsZoneMetadata() throws {
+        let zoneID = TimeZone.current.identifier == "America/Chicago" ? "Pacific/Auckland" : "America/Chicago"
+        var producer = Calendar(identifier: .gregorian)
+        producer.timeZone = try XCTUnwrap(TimeZone(identifier: zoneID))
+        let dayStart = try XCTUnwrap(producer.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayStart))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let receiver = "synthetic-receiver"
+        let source = HealthBridgeAppleHealthSource.phone
+        let type = "basal_energy"
+
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: 5, isComplete: true,
+            timeZoneIdentifier: zoneID
+        )
+        let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            aggregates: [aggregate], typeCodes: [type], windowStart: dayStart, windowEnd: dayEnd, generatedAt: dayEnd
+        ))
+        let batch = HealthBridgeBatchV1(
+            generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
+            healthTypes: built.healthTypes, samples: built.samples.map { sample in
+                var metadata = sample.metadata
+                metadata["time_zone_identifier"] = nil
+                return HealthBridgeSample(
+                    clientRecordID: sample.clientRecordID, sourceKey: source.sourceKey,
+                    typeCode: sample.typeCode, startTime: sample.startTime, endTime: sample.endTime,
+                    value: sample.value, unit: sample.unit, metadata: metadata
+                )
+            }, workouts: [], sleepSessions: [], deletedRecords: [], sync: built.sync
+        )
+
+        let order = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch, order: order, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: dayEnd, calendar: producer
+        )
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
+        ), dayStart)
+
+        let observed = try DailyProjectionObservation(
+            order: order, typeCode: type, statisticsWindow: batch.exportWindow
+        ).appending(to: batch)
+        let bytes = try JSONEncoder().encode(observed)
+        let item = try XCTUnwrap(outbox.enqueueSequence(
+            [bytes], receiverIdentity: receiver, pendingGenerationRetirements: [:]
+        ).first)
+        if let record = try outbox.recordDirectUploadAccepted(itemID: item.id, receiverIdentity: receiver) {
+            try outbox.acknowledgeFinalizationRecord(record)
+        }
+        // With the producer zone, the sample's day is complete and the repair is gone.
+        XCTAssertNil(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
+        ))
+    }
+
+    // Repair keys use the canonical type code on every path. A note made with the
+    // legacy alias must land under the same key that acknowledgement uses.
+    func testRepairKeyUsesCanonicalTypeCodeForLegacyAlias() throws {
+        var producer = Calendar(identifier: .gregorian)
+        producer.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let dayStart = try XCTUnwrap(producer.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayStart))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let receiver = "synthetic-receiver"
+        let source = HealthBridgeAppleHealthSource.phone
+        let canonical = GenericQuantityCoveragePolicy.canonicalTypeCode(for: "active_energy")
+        XCTAssertEqual(canonical, "energy")
+
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: canonical, dayStart: dayStart, dayEnd: dayEnd, value: 5, isComplete: true,
+            timeZoneIdentifier: "America/Chicago"
+        )
+        let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            aggregates: [aggregate], typeCodes: [canonical], windowStart: dayStart, windowEnd: dayEnd, generatedAt: dayEnd
+        ))
+        let batch = HealthBridgeBatchV1(
+            generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
+            healthTypes: built.healthTypes, samples: built.samples, workouts: [], sleepSessions: [],
+            deletedRecords: [], sync: built.sync
+        )
+
+        let order = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch, order: order, receiverBindingID: receiver,
+            typeCodes: ["active_energy"], start: dayStart, end: dayEnd, calendar: producer
+        )
+        // The repair is recorded under the canonical key, so a lookup by canonical code finds it.
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [canonical]
+        ), dayStart)
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: ["active_energy"]
+        ), dayStart)
+    }
+
     func testPartialWindowRetainsACKedMissingDayAcrossACKRestartAndStrictlyNewerCoverage() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

@@ -1024,7 +1024,7 @@ public final class FileOutbox {
         defer { stateLock.unlock() }
         let manifest = try reconciledManifest()
         let repairs: [ProjectionRepair] = typeCodes.flatMap { (type: String) -> [ProjectionRepair] in
-            let key: String = receiverBindingID + "\n" + sourceKey + "\n" + type
+            let key: String = receiverBindingID + "\n" + sourceKey + "\n" + GenericQuantityCoveragePolicy.canonicalTypeCode(for: type)
             return manifest.projectionRepairs?[key] ?? []
         }
         let starts: [Date] = repairs.map { $0.start }
@@ -1095,7 +1095,7 @@ public final class FileOutbox {
             let samples = completedProjectionSamples(
                 batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: calendar
             )
-            let key = receiverBindingID + "\n" + source + "\n" + type
+            let key = receiverBindingID + "\n" + source + "\n" + GenericQuantityCoveragePolicy.canonicalTypeCode(for: type)
             return !samples.isEmpty && subtractProjectionCoverage(
                 manifest.projectionRepairs?[key] ?? [], samples: samples, sequence: order.sequence
             ).isEmpty
@@ -1116,7 +1116,7 @@ public final class FileOutbox {
         var repairs = manifest.projectionRepairs ?? [:]
         let source = batch.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
         for type in typeCodes {
-            let key = receiverBindingID + "\n" + source + "\n" + type
+            let key = receiverBindingID + "\n" + source + "\n" + GenericQuantityCoveragePolicy.canonicalTypeCode(for: type)
             let completed = completedProjectionSamples(
                 batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: calendar
             )
