@@ -11,7 +11,8 @@ import XCTest
 private let resetAdmissionWaitTimeout: TimeInterval = 30
 
 /// Runs one wait and logs how long it really took, so slow runners show up in the CI log.
-private func timedWait<T>(_ label: String, _ body: () async -> T) async -> T {
+@MainActor
+private func timedWait<T>(_ label: String, _ body: @MainActor () async -> T) async -> T {
     let start = ContinuousClock.now
     let result = await body()
     print("WAIT \(label) took \(start.duration(to: ContinuousClock.now))")
