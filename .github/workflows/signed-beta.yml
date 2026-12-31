@@ -60,9 +60,11 @@ jobs:
           mkdir -p "$dir"
           curl -fsSL -o "$dir/age.tar.gz" "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-darwin-arm64.tar.gz"
           echo "${AGE_SHA256}  $dir/age.tar.gz" | shasum -a 256 -c -
-          tar -xzf "$dir/age.tar.gz" -C "$dir" age/age age/age-keygen
-          mv "$dir/age/age" "$dir/age"
-          rm -rf "$dir/age" "$dir/age.tar.gz"
+          mkdir "$dir/extract"
+          tar -xzf "$dir/age.tar.gz" -C "$dir/extract" age/age age/age-keygen
+          mv "$dir/extract/age/age" "$dir/age"
+          mv "$dir/extract/age/age-keygen" "$dir/age-keygen"
+          rm -rf "$dir/extract" "$dir/age.tar.gz"
           echo "$dir" >> "$GITHUB_PATH"
         # Runs before any signing secret is written to the runner.
         # Optional: a failed install only means no diagnostic artifact; it never fails the signed build.
