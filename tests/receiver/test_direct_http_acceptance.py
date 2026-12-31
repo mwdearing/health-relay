@@ -20,6 +20,8 @@ from health_bridge.receiver.batch_acceptance import BatchAcceptanceCore
 from health_bridge.receiver.server import MAX_BATCH_BYTES
 from health_bridge.receiver.tokens import create_receiver_token
 from health_bridge.storage.catalog import UndeclaredReferenceError
+from tests.ingest import test_daily_projection_corrections as projection
+from tests.mcp.committed_read_support import JSON_OBJECT
 from tests.receiver.test_legacy_http_contract import (
     FIXTURE_PATH,
     LEGACY_TOKEN,
@@ -278,3 +280,53 @@ def _catalog_row_counts(db_path: Path) -> tuple[int, int, int]:
             "tuple[int, int, int]",
             connection.execute(f"select {counts}").fetchone(),
         )
+
+
+def test_direct_http_namespace_change_gets_terminal_payload_answer(
+    tmp_path: Path,
+) -> None:
+    # Given
+    db_path = tmp_path / "namespace.sqlite"
+    _ = create_receiver_token(db_path, label="namespace", token=LEGACY_TOKEN)
+    first = projection.root_batch(
+        (projection.raw_sample(), projection.daily_sample()),
+        sequence=1,
+        statistics=True,
+    )
+    changed = projection.root_batch(
+        (projection.raw_sample(1.0),), sequence=20, statistics=True
+    )
+    cursor = changed.sync.cursors[0]
+    body = JSON_OBJECT.validate_json(cursor.cursor_value)
+    body["namespace"] = "synthetic-changed-namespace"
+    changed = changed.model_copy(
+        update={
+            "sync": changed.sync.model_copy(
+                update={
+                    "cursors": (
+                        cursor.model_copy(update={"cursor_value": json.dumps(body)}),
+                    ),
+                }
+            )
+        }
+    )
+    first_bytes = first.model_dump_json().encode()
+    changed_bytes = changed.model_dump_json().encode()
+
+    # When
+    with running_receiver(db_path) as port:
+        accepted = post_raw_batch(port, LEGACY_TOKEN, first_bytes)
+        refused = post_raw_batch(port, LEGACY_TOKEN, changed_bytes)
+        repeated = post_raw_batch(port, LEGACY_TOKEN, changed_bytes)
+
+    # Then
+    assert accepted.status == 202
+    expected = HttpObservation(
+        status=422,
+        content_type="application/json",
+        content_length="64",
+        www_authenticate=None,
+        body=b'{"error":"payload does not match health_bridge.batch.v1 schema"}',
+    )
+    assert refused == expected
+    assert repeated == expected

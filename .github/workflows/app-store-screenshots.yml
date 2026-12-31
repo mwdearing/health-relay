@@ -11,7 +11,7 @@ permissions:
 jobs:
   screenshots:
     name: Capture App Store simulator screenshots
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - name: Check out repository
