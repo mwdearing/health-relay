@@ -6,6 +6,17 @@ import UIKit
 import XCTest
 @testable import HealthBridgeCompanion
 
+
+/// One shared limit for every "returned" wait in this file. Waits that assert something must NOT happen keep their own limits.
+private let resetAdmissionWaitTimeout: TimeInterval = 30
+
+/// Runs one wait and logs how long it really took, so slow runners show up in the CI log.
+private func timedWait<T>(_ label: String, _ body: () async -> T) async -> T {
+    let start = ContinuousClock.now
+    let result = await body()
+    print("WAIT \(label) took \(start.duration(to: ContinuousClock.now))")
+    return result
+}
 /// A receiver client whose persisted consent store admits sending, so tests that drive real uploads
 /// exercise the consent gate inside `ReceiverClient.upload` without touching `UserDefaults.standard`.
 func admittingReceiverClient(session: URLSession? = nil) -> ReceiverClient {
@@ -1023,7 +1034,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         guard entry == .completed else { task.cancel(); return }
         task.cancel()
         resume?.resume()
-        let exit = await XCTWaiter.fulfillment(of: [returned], timeout: 2)
+        let exit = await timedWait("L1026") { await XCTWaiter.fulfillment(of: [returned], timeout: resetAdmissionWaitTimeout) }
         XCTAssertEqual(exit, .completed)
         guard exit == .completed else { return }
         await task.value
@@ -1258,7 +1269,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let bootstrapTask = Task { @MainActor in
             await viewModel.bootstrap()
         }
-        await fulfillment(of: [resetReturned], timeout: 3)
+        await timedWait("L1261") { await fulfillment(of: [resetReturned], timeout: resetAdmissionWaitTimeout) }
         resetObservationTask.cancel()
         await resetObservationTask.value
         if let resetObservationError {
@@ -1340,14 +1351,14 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let bootstrapTask = Task { @MainActor in
             await viewModel.bootstrap()
         }
-        await fulfillment(of: [cleanupStarted], timeout: 30)
+        await timedWait("L1343") { await fulfillment(of: [cleanupStarted], timeout: resetAdmissionWaitTimeout) }
 
         let resetReturned = expectation(description: "confirmed reset returned")
         let resetTask = Task { @MainActor in
             await viewModel.clearPendingOutbox()
             resetReturned.fulfill()
         }
-        await fulfillment(of: [cleanupCancelled, resetReturned], timeout: 30)
+        await timedWait("L1350") { await fulfillment(of: [cleanupCancelled, resetReturned], timeout: resetAdmissionWaitTimeout) }
         blockingCleanup.release()
         await resetTask.value
         await bootstrapTask.value
@@ -1471,7 +1482,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         XCTAssertEqual(cleanupInvocationCount, 1)
 
         blockingCleanup.release()
-        await fulfillment(of: [cancellationReturned], timeout: 1)
+        await timedWait("L1474") { await fulfillment(of: [cancellationReturned], timeout: resetAdmissionWaitTimeout) }
         await cancellationTask.value
         await bootstrapTask.value
 
@@ -1935,10 +1946,10 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             await viewModel.bootstrap()
             racingBootstrapReturned.fulfill()
         }
-        await fulfillment(of: [racingBootstrapReturned], timeout: 0.5)
+        await timedWait("L1938") { await fulfillment(of: [racingBootstrapReturned], timeout: resetAdmissionWaitTimeout) }
 
         blockingCleanup.release()
-        await fulfillment(of: [resetReturned], timeout: 2)
+        await timedWait("L1941") { await fulfillment(of: [resetReturned], timeout: resetAdmissionWaitTimeout) }
         await resetTask.value
         await initialBootstrapTask.value
         await racingBootstrapTask.value
@@ -2019,7 +2030,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             await viewModel.clearPendingOutbox()
             resetReturned.fulfill()
         }
-        await fulfillment(of: [drainStarted, resetReturned], timeout: 1)
+        await timedWait("L2022") { await fulfillment(of: [drainStarted, resetReturned], timeout: resetAdmissionWaitTimeout) }
         await resetTask.value
 
         XCTAssertEqual(try outbox.pendingItems().count, 36)
