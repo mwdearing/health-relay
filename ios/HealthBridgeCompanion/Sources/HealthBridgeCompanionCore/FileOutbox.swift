@@ -643,7 +643,7 @@ public final class FileOutbox {
     /// Interval index and repairs computed by `prepareProjectionRawBatches`.
     /// They are not persisted there: `enqueueSequence` commits them in the same
     /// transaction as the payloads, so an enqueue that fails leaves them unchanged.
-    public struct ProjectionIndexUpdate: Equatable {
+    public struct ProjectionIndexUpdate: Codable, Equatable {
         let intervals: [String: ProjectionInterval]
         let repairs: [String: [ProjectionRepair]]
     }
