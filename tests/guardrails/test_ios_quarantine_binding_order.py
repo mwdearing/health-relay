@@ -19,7 +19,7 @@ def _closure() -> str:
     header = "quarantine: { itemID, rejection, statusCode in"
     start = source.index(header)
     depth = 0
-    for offset in range(start + len(header) - 1, len(source)):
+    for offset in range(start, len(source)):
         char = source[offset]
         if char == "{":
             depth += 1
