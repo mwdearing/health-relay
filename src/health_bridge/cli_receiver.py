@@ -2810,6 +2810,18 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
             ),
         ),
     ] = PAIRING_REDEEM_LIMIT,
+    trust_forwarded_for: Annotated[
+        bool,
+        typer.Option(
+            "--trust-forwarded-for",
+            help=(
+                "Opt-in for `tailscale serve`: when the direct peer is loopback, key "
+                "the pairing budget on its single valid X-Forwarded-For address. Off "
+                "by default. Turn it on only when the receiver is reachable only "
+                "through a local proxy on this host."
+            ),
+        ),
+    ] = False,
 ) -> None:
     _validate_request_timeout(request_timeout)
     if not (
@@ -2830,6 +2842,7 @@ def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
             request_timeout_seconds=request_timeout,
             max_connections_per_client=max_connections_per_client,
             pairing_redeem_attempts=pairing_redeem_attempts,
+            trust_forwarded_for=trust_forwarded_for,
         ),
         ReceiverStartDependencies(
             load_service_config=load_runnable_launch_agent_request,
