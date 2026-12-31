@@ -593,7 +593,7 @@ public struct FileOutboxDestructiveRecoveryResult {
 }
 
 public final class FileOutbox {
-    private struct SequenceEntry: Codable, Equatable {
+    struct SequenceEntry: Codable, Equatable {
         let sequence: UInt64
         let id: String
         var receiverIdentity: String?
@@ -668,7 +668,7 @@ public final class FileOutbox {
         let version: Int
     }
 
-    private struct EnqueueTransaction: Codable, Equatable {
+    struct EnqueueTransaction: Codable, Equatable {
         static let currentVersion = 1
 
         let version: Int
@@ -1272,7 +1272,7 @@ public final class FileOutbox {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !payloads.isEmpty else { return [] }
-        try Self.requireWellFormedProjectionCursors(payloads)
+        try requireWellFormedProjectionCursors(payloads)
         let prepared = try prepareEnqueueTransaction(
             payloads,
             receiverIdentity: receiverIdentity,
@@ -2541,19 +2541,6 @@ public final class FileOutbox {
 
     private func payloadID(for fileURL: URL) -> String {
         fileURL.deletingPathExtension().lastPathComponent
-    }
-
-    /// Rejects a payload whose daily-projection cursor cannot be decoded, so a malformed
-    /// cursor never reaches the outbox. Payloads that are not batches are not checked here.
-    private static func requireWellFormedProjectionCursors(_ payloads: [Data]) throws {
-        for payload in payloads {
-            guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: payload) else { continue }
-            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
-                guard (try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))) != nil else {
-                    throw SequenceError.invalidManifest
-                }
-            }
-        }
     }
 
     private func prepareEnqueueTransaction(
@@ -5192,3 +5179,19 @@ public final class ReceiverSettingsStore {
     }
 }
 #endif
+
+/// Thrown when an enqueue payload carries a daily-projection cursor that cannot be decoded.
+enum MalformedProjectionCursorError: Error { case malformed }
+
+/// Rejects a payload whose daily-projection cursor cannot be decoded, so a malformed cursor
+/// never reaches the outbox. Payloads that are not batches are not checked here.
+func requireWellFormedProjectionCursors(_ payloads: [Data]) throws {
+    for payload in payloads {
+        guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+        for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+            guard (try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))) != nil else {
+                throw MalformedProjectionCursorError.malformed
+            }
+        }
+    }
+}
