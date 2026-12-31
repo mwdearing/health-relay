@@ -31,6 +31,7 @@ from health_bridge.receiver.batch_acceptance import (
     PreparedBatch,
 )
 from health_bridge.storage.catalog import UndeclaredReferenceError
+from health_bridge.storage.daily_projections import ProjectionObservationInvalidError
 from health_bridge.storage.database import connect_database
 from health_bridge.storage.delivery_receipts import (
     DeliveryReceiptConflictError,
@@ -122,7 +123,11 @@ class DeliveryAcceptanceService:
                 self._fault(fault_hook, DeliveryAcceptanceFaultPoint.BEFORE_COMMIT)
                 if self._before_commit_validator is not None:
                     self._before_commit_validator()
-        except (DeliveryReceiptConflictError, UndeclaredReferenceError) as exc:
+        except (
+            DeliveryReceiptConflictError,
+            UndeclaredReferenceError,
+            ProjectionObservationInvalidError,
+        ) as exc:
             code: TerminalCode = (
                 "duplicate_conflict"
                 if isinstance(exc, DeliveryReceiptConflictError)
