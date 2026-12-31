@@ -629,15 +629,28 @@ public final class FileOutbox {
         return calendar
     }
 
-    private struct ProjectionInterval: Codable, Equatable {
+    struct ProjectionInterval: Codable, Equatable {
         let start: Date
         let end: Date
     }
 
-    private struct ProjectionRepair: Codable, Equatable {
+    struct ProjectionRepair: Codable, Equatable {
         let start: Date
         let end: Date
         let sequence: UInt64
+    }
+
+    /// Interval index and repairs computed by `prepareProjectionRawBatches`.
+    /// They are not persisted there: `enqueueSequence` commits them in the same
+    /// transaction as the payloads, so an enqueue that fails leaves them unchanged.
+    public struct ProjectionIndexUpdate: Equatable {
+        let intervals: [String: ProjectionInterval]
+        let repairs: [String: [ProjectionRepair]]
+    }
+
+    public struct ProjectionRawBatches {
+        public let batches: [HealthBridgeBatchV1]
+        public let indexUpdate: ProjectionIndexUpdate
     }
 
     private struct MailboxEnvelopeFinalizationIntent: Codable, Equatable {
@@ -665,6 +678,7 @@ public final class FileOutbox {
         let stepsRawAndDailyCoverage: Bool?
         let directAcknowledgedItemIDs: [String]?
         let quarantinedItemIDs: [String]?
+        let projectionIndexUpdate: ProjectionIndexUpdate?
 
         init(
             version: Int,
@@ -673,7 +687,8 @@ public final class FileOutbox {
             pendingGenerationRetirements: [String: Int]? = nil,
             stepsRawAndDailyCoverage: Bool? = nil,
             directAcknowledgedItemIDs: [String]? = nil,
-            quarantinedItemIDs: [String]? = nil
+            quarantinedItemIDs: [String]? = nil,
+            projectionIndexUpdate: ProjectionIndexUpdate? = nil
         ) {
             self.version = version
             self.entries = entries
@@ -682,6 +697,7 @@ public final class FileOutbox {
             self.stepsRawAndDailyCoverage = stepsRawAndDailyCoverage
             self.directAcknowledgedItemIDs = directAcknowledgedItemIDs
             self.quarantinedItemIDs = quarantinedItemIDs
+            self.projectionIndexUpdate = projectionIndexUpdate
         }
 
         var finalizationRecord: FileOutboxFinalizationRecord? {
@@ -950,7 +966,7 @@ public final class FileOutbox {
         _ batches: [HealthBridgeBatchV1], order: DailyProjectionObservationOrder,
         receiverBindingID: String, typeCode rawTypeCode: String, fallbackStart: Date, end: Date,
         calendar: Calendar
-    ) throws -> [HealthBridgeBatchV1] {
+    ) throws -> ProjectionRawBatches {
         stateLock.lock()
         defer { stateLock.unlock() }
         var manifest = try reconciledManifest()
@@ -1007,16 +1023,16 @@ public final class FileOutbox {
                 }
             }
         }
-        manifest.projectionIntervals = index
-        manifest.projectionRepairs = repairs
-        try persistManifest(manifest)
-        return try batches.enumerated().map { index, batch in
+        // Not persisted here. enqueueSequence commits this update with the payloads.
+        let update = ProjectionIndexUpdate(intervals: index, repairs: repairs)
+        let stamped = try batches.enumerated().map { index, batch in
             let ids = Set(batch.samples.map(\.clientRecordID) + batch.deletedRecords.map(\.clientRecordID))
             return try DailyProjectionObservation(
                 order: order, typeCode: typeCode,
                 rawIntervals: evidence.values.filter { ids.contains($0.clientRecordID) }.sorted { $0.clientRecordID < $1.clientRecordID }
             ).appending(to: batch, carriesOrdinaryCursors: index == batches.count - 1)
         }
+        return ProjectionRawBatches(batches: stamped, indexUpdate: update)
     }
 
     public func projectionRepairStart(receiverBindingID: String, sourceKey: String, typeCodes: [String]) throws -> Date? {
@@ -1249,7 +1265,8 @@ public final class FileOutbox {
         receiverIdentity: String,
         cursorCheckpoint: FileOutboxCursorCheckpoint? = nil,
         pendingGenerationRetirements: [String: Int] = [:],
-        stepsRawAndDailyCoverage: Bool? = nil
+        stepsRawAndDailyCoverage: Bool? = nil,
+        projectionIndexUpdate: ProjectionIndexUpdate? = nil
     ) throws -> [FileOutboxItem] {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1260,7 +1277,8 @@ public final class FileOutbox {
             cursorCheckpoint: cursorCheckpoint,
             pendingGenerationRetirements: pendingGenerationRetirements,
             stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-            stagedPayloadCount: payloads.count
+            stagedPayloadCount: payloads.count,
+            projectionIndexUpdate: projectionIndexUpdate
         )
         let items = try commitEnqueueTransaction(
             prepared.transaction,
@@ -2529,7 +2547,8 @@ public final class FileOutbox {
         cursorCheckpoint: FileOutboxCursorCheckpoint?,
         pendingGenerationRetirements: [String: Int],
         stepsRawAndDailyCoverage: Bool? = nil,
-        stagedPayloadCount: Int
+        stagedPayloadCount: Int,
+        projectionIndexUpdate: ProjectionIndexUpdate? = nil
     ) throws -> (transaction: EnqueueTransaction, manifest: SequenceManifest) {
         try requireUploadAdmission()
         guard (0 ... payloads.count).contains(stagedPayloadCount) else {
@@ -2570,7 +2589,9 @@ public final class FileOutbox {
                 ? nil
                 : pendingGenerationRetirements,
             stepsRawAndDailyCoverage: stepsRawAndDailyCoverage,
-            directAcknowledgedItemIDs: nil
+            directAcknowledgedItemIDs: nil,
+            quarantinedItemIDs: nil,
+            projectionIndexUpdate: projectionIndexUpdate
         )
         transactions.append(transaction)
         try persistEnqueueTransactions(transactions)
@@ -2635,6 +2656,10 @@ public final class FileOutbox {
             if knownIDs.insert(entry.id).inserted {
                 manifest.entries.append(entry)
             }
+        }
+        if let update = transaction.projectionIndexUpdate {
+            manifest.projectionIntervals = update.intervals
+            manifest.projectionRepairs = update.repairs
         }
         try persistManifest(manifest)
         if transaction.finalizationRecord == nil {
