@@ -92,22 +92,6 @@ jobs:
           -scheme HealthBridgeCompanion
           -destination 'platform=iOS Simulator,name=iPhone 17'
 
-      - name: TEMP repeat reset-admission tests 50 times (remove after timing run)
-        continue-on-error: true
-        run: |
-          perl -e 'alarm shift; exec @ARGV' 900 xcodebuild test \
-            -project HealthBridgeCompanion.xcodeproj \
-            -scheme HealthBridgeCompanion \
-            -destination 'platform=iOS Simulator,name=iPhone 17' \
-            -only-testing:HealthBridgeCompanionAppTests/HealthBridgeCompanionResetAdmissionTests \
-            -test-iterations 50 > repeat.log 2>&1 || true
-          echo "== WAIT timings (count, max)"
-          grep -oE 'WAIT L[0-9]+ took [0-9.]+ ?[a-z]+' repeat.log | sort | uniq -c | sort -rn | head -40 || true
-          echo "== failures"
-          grep -E 'error: -\[|\*\* TEST' repeat.log | head -60 || true
-          echo "== tail"
-          tail -n 40 repeat.log || true
-
       - name: Build unsigned iPhone simulator app
         run: |
           xcodebuild -project HealthBridgeCompanion.xcodeproj \
