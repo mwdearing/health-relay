@@ -201,9 +201,15 @@ final class MailboxKeyFileStorage {
 }
 
 func systemMailboxStorageKind(_ url: URL) -> MailboxStorageKind {
-    var metadata = statfs()
-    guard statfs(url.path, &metadata) == 0 else { return .unknown }
-    return metadata.f_flags & UInt32(MNT_LOCAL) == 0 ? .network : .local
+    // A missing path has no volume to classify; report unknown rather than local.
+    guard FileManager.default.fileExists(atPath: url.path) else {
+        return .unknown
+    }
+    // volumeIsLocal is not a required-reason API, unlike the Disk Space calls.
+    guard let isLocal = try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal else {
+        return .unknown
+    }
+    return isLocal ? .local : .network
 }
 
 private func serviceDigest(_ service: String) -> String {

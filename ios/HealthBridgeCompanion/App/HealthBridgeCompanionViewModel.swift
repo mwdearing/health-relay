@@ -133,6 +133,14 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 }
             } catch is CancellationError {
                 viewModel.statusMessage = "[Manual] lanes cancelled before start"
+                if Task.isCancelled {
+                    viewModel.statusIsError = false
+                    viewModel.statusMessage = CompanionSyncNowCompletion.manualCancelledMessage
+                } else {
+                    // The exclusive transfer could not start: a background upload is unfinished.
+                    viewModel.statusIsError = true
+                    viewModel.statusMessage = CompanionSyncNowCompletion.backgroundUploadStillFinishingMessage
+                }
                 return
             } catch {
                 viewModel.statusIsError = true
@@ -157,6 +165,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             }
 
             viewModel.isSyncing = true
+            viewModel.firstManualDeliveryFailure = nil
+            viewModel.manualRunOwnsFailures = true
             viewModel.statusIsError = false
             viewModel.statusMessage = "Starting sync for allowed Apple Health data."
             defer {
@@ -164,6 +174,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     viewModel.isSyncing = false
                 }
             }
+            // Every early return leaves the run, so background failures stop counting as manual.
+            defer { viewModel.manualRunOwnsFailures = false }
 
             await viewModel.checkReceiverHealth()
             guard !viewModel.statusIsError else {
@@ -171,7 +183,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return
             }
             if viewModel.pendingOutboxCount > 0 {
-                guard await viewModel.flushPendingOutbox() else {
+                guard await viewModel.flushPendingOutbox(stopOnServerRejection: true) else {
+                    if Task.isCancelled {
+                        viewModel.markManualSyncCancelled()
+                        return
+                    }
                     viewModel.statusMessage = "Sync stopped: \(viewModel.statusMessage)"
                     return
                 }
@@ -185,13 +201,21 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             viewModel.statusMessage = "[Manual] lanes starting: \(ManualSyncLane.allCases.count)"
             for lane in ManualSyncLane.allCases {
                 viewModel.statusMessage = "[Manual] lane \(lane)"
-                guard !viewModel.hasPendingPairing, !Task.isCancelled else {
+                if Task.isCancelled {
+                    viewModel.markManualSyncCancelled()
+                    return
+                }
+                guard !viewModel.hasPendingPairing else {
                     viewModel.statusIsError = true
                     viewModel.statusMessage =
                         "Sync stopped because pairing recovery is in progress."
                     return
                 }
                 guard await runManualLane(lane) else {
+                    if Task.isCancelled {
+                        viewModel.markManualSyncCancelled()
+                        return
+                    }
                     viewModel.statusMessage = "[Manual] stopped at lane \(lane): \(viewModel.statusMessage)"
                     return
                 }
@@ -199,8 +223,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             viewModel.statusMessage = "[Manual] all lanes finished"
 
             let completion = CompanionSyncNowCompletion.summary(
-                pendingOutboxCount: viewModel.pendingOutboxCount
+                pendingOutboxCount: viewModel.pendingOutboxCount,
+                firstDeliveryFailure: viewModel.firstManualDeliveryFailure
             )
+            viewModel.manualRunOwnsFailures = false
             viewModel.statusIsError = completion.isError
             viewModel.statusMessage = completion.message
             if !completion.isError {
@@ -296,6 +322,11 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     var usesMailboxTransport: Bool {
         appBuildEffectiveTransport(settingsStore.activeTransport) == .mailbox
     }
+    /// Uploads the server permanently rejected that the outbox moved aside so later uploads
+    /// could send. They stay on this iPhone until the user discards them.
+    @Published private(set) var quarantinedUploadCount = 0
+    /// ECG recordings sent summary-only in the last foreground read, because a waveform had a gap.
+    @Published private(set) var omittedWaveformCount = 0
     @Published private(set) var hasPendingSleepTransition = false
     @Published private(set) var hasPendingOutboxDeletion = false
     @Published private(set) var hasPendingPrivateStorageRecovery = false
@@ -515,6 +546,27 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     private var backgroundAutomaticSyncFailure: AutomaticSyncDiagnosticFailure?
     private var backgroundAutomaticSyncQuerySucceeded = false
     private var lastOutboxNotice = ""
+    /// First server rejection seen by the current Sync Now run, so the run can end in an error
+    /// instead of reporting success while every upload was refused.
+    private var firstManualDeliveryFailure: String?
+    /// True only while a Sync Now run is collecting failures. Background uploads that finish
+    /// during a manual run must not end it with an error it did not cause.
+    private var manualRunOwnsFailures = false
+
+    private func noteManualDeliveryFailure(_ description: String?) {
+        guard manualRunOwnsFailures,
+              firstManualDeliveryFailure == nil,
+              let description,
+              CompanionSyncNowCompletion.isServerRejection(description) else { return }
+        firstManualDeliveryFailure = description
+    }
+
+    /// A manual run is never reached by the iOS expiry handler, which cancels only the automatic
+    /// owner. So a cancelled Sync Now gets neutral copy, not the iOS pause message.
+    private func markManualSyncCancelled() {
+        statusIsError = false
+        statusMessage = CompanionSyncNowCompletion.manualCancelledMessage
+    }
     #if canImport(HealthKit)
     private var automaticSyncActiveObserverCount = 0
     private var backgroundDeliveryRegistrationExpectedCount = 0
@@ -1232,7 +1284,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     func checkConnection() async {
         guard syncConsentAdmitsSend else {
             statusIsError = true
-            statusMessage = "Accept the data-sharing disclosure in Settings before testing the connection."
+            setStatus(.consentRequired, "Accept the data-sharing disclosure in Settings before testing the connection.")
             return
         }
         guard terminalPayloadActionAdmissionIsOpen else { return }
@@ -1305,7 +1357,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     func syncAllNow() async {
         guard syncConsentAdmitsSend else {
             statusIsError = true
-            statusMessage = "Accept the data-sharing disclosure in Settings before syncing."
+            setStatus(.consentRequired, "Accept the data-sharing disclosure in Settings before syncing.")
             return
         }
         guard terminalPayloadActionAdmissionIsOpen else { return }
@@ -1386,13 +1438,20 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         }
     }
 
-    private func flushPendingOutbox() async -> Bool {
+    private func flushPendingOutbox(stopOnServerRejection: Bool = false) async -> Bool {
         guard syncConsentAdmitsSend else {
             statusIsError = true
-            statusMessage = "Queued uploads stay on this iPhone until you accept the data-sharing disclosure."
+            setStatus(.consentRequired, "Queued uploads stay on this iPhone until you accept the data-sharing disclosure.")
             return false
         }
-        guard !hasPendingPairing, !Task.isCancelled else {
+        guard !Task.isCancelled else {
+            // Only a manual Sync Now run owns the status line; background flushes stay silent.
+            if stopOnServerRejection {
+                markManualSyncCancelled()
+            }
+            return false
+        }
+        guard !hasPendingPairing else {
             statusIsError = true
             statusMessage = "Queued upload retry is paused while pairing recovery is in progress."
             return false
@@ -1438,11 +1497,28 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 statusIsError = false
                 statusMessage = "Secure mailbox delivery confirmed \(summary.uploadedCount) item(s). Waiting for receiver confirmation: \(pendingOutboxCount)."
             } else if summary.failedCount > 0 {
+                // Prefer a permanent server rejection anywhere in the batch over a retryable first failure.
+                let serverRejection = summary.failedDescriptions.first {
+                    CompanionSyncNowCompletion.isServerRejection($0)
+                }
+                // Only the manual path (stopOnServerRejection) owns the run's failure; background flushes never do.
+                if stopOnServerRejection {
+                    noteManualDeliveryFailure(serverRejection ?? summary.failedDescriptions.first)
+                }
                 statusIsError = true
                 statusMessage = "Some queued uploads did not finish: attempted \(summary.attemptedCount), uploaded \(summary.uploadedCount), failed \(summary.failedCount). \(Self.firstFailureSentence(summary)) Queued uploads: \(pendingOutboxCount)."
+                // A server rejection stops Sync Now so the reason stays visible. A transport
+                // failure leaves the uploads queued and the run continues, as the summary reports.
+                if stopOnServerRejection, serverRejection != nil {
+                    return false
+                }
             } else {
-                statusIsError = false
+                let movedAside = summary.quarantinedCount
+                statusIsError = movedAside > 0
                 statusMessage = "Queued uploads sent: \(summary.uploadedCount). Remaining: \(pendingOutboxCount)."
+                    + (movedAside > 0
+                        ? " Your server permanently rejected \(movedAside) upload(s); they were moved aside. Review them under Connection."
+                        : "")
             }
             return true
         } catch let conflict as RejectedSleepBaselineOutboxItem {
@@ -3428,7 +3504,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         do {
             committedBearerToken = try settingsStore.loadBearerToken()
         } catch {
-            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describe(error))"
+            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describeAutomaticFailure(error))"
             return
         }
         guard
@@ -3469,7 +3545,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describe(error))"
+            backgroundSyncStatus = "Background outbox upload scheduling failed: \(describeAutomaticFailure(error))"
         }
     }
     #endif
@@ -3507,7 +3583,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             status: "failed",
             summary: "BGAppRefreshTask submit failed: \(describe(error)); \(runtime)."
         )
-        backgroundSyncStatus = "Background refresh scheduling failed: \(describe(error))"
+        backgroundSyncStatus = "Background refresh scheduling failed: \(describeAutomaticFailure(error))"
     }
 
     func noteBackgroundRefreshHandlerStarted(source: String) {
@@ -3655,7 +3731,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return .cancelled
             }
             mailboxDeliveryDiagnosticLine = MailboxDeliveryDiagnosticLine.failure(for: error)
-            backgroundSyncStatus = "Encrypted iCloud mailbox reconciliation failed: \(describe(error))"
+            backgroundSyncStatus = "Encrypted iCloud mailbox reconciliation failed: \(describeAutomaticFailure(error))"
             return .failed
         }
     }
@@ -4449,7 +4525,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     func sendConnectionTestBatch() async {
         guard syncConsentAdmitsSend else {
             statusIsError = true
-            statusMessage = "Accept the data-sharing disclosure in Settings before testing the connection."
+            setStatus(.consentRequired, "Accept the data-sharing disclosure in Settings before testing the connection.")
             return
         }
         do {
@@ -4626,7 +4702,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 : "\(batch.samples.count) step add/update(s), \(changes.deletedStepSamples.count) step deletion(s)"
             statusMessage = "Uploading \(uploadDescription) to \(url.host() ?? url.absoluteString)..."
             failureStage = .encoding
-            let data = try encoder.encode(batch)
+            let payloads = try StepCountSyncBatchFactory
+                .boundedAnchoredStepBatches(from: batch)
+                .map { try encoder.encode($0) }
             let shouldPersistAnchorCursor = shouldPersistSharedProgress
                 && CoreLaneSyncCursorPolicy.shouldPersistCursor(
                     uploadedRecords: uploadedRecords,
@@ -4644,7 +4722,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             failureStage = .transport
             try requireCurrentReceiverSyncProgressScope(progressScope)
             let deliveryResult = try await uploadPayloadsWithOutbox(
-                [data],
+                payloads,
                 to: url,
                 cursorCheckpoint: cursorCheckpoint,
                 executionMode: executionMode,
@@ -4999,6 +5077,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 windowEnd: end,
                 generatedAt: now
             )
+            omittedWaveformCount = ElectrocardiogramSyncBatchFactory.omittedWaveformCount(in: recordings)
 
             guard ForegroundSyncUploadPolicy.shouldUpload(batch) else {
                 statusIsError = false
@@ -5010,7 +5089,9 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 ? "ECG cursor-only sync"
                 : "\(batch.electrocardiograms.count) ECG recordings"
             statusMessage = "[ECG] Uploading \(uploadDescription) to \(url.host() ?? url.absoluteString)..."
-            let data = try encoder.encode(batch)
+            let payloads = try ElectrocardiogramSyncBatchFactory
+                .boundedBatches(from: batch)
+                .map { try encoder.encode($0) }
             let cursor = batch.sync.cursors.first(where: {
                 $0.sourceKey == "apple_health.phone"
                     && $0.cursorKind == ElectrocardiogramSyncBatchFactory.foregroundCursorKind
@@ -5025,7 +5106,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             }
             try requireCurrentReceiverSyncProgressScope(progressScope)
             let deliveryResult = try await uploadPayloadsWithOutbox(
-                [data],
+                payloads,
                 to: url,
                 cursorCheckpoint: cursorCheckpoint
             )
@@ -5348,8 +5429,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         do {
             let batch = LabResultImportBatchFactory.makeLabResultBatch(results: summary.labResults)
             statusMessage = "[Export] Uploading \(CompanionCopy.count(summary.labResults.count, "lab result")) to \(url.host() ?? url.absoluteString)..."
-            let data = try encoder.encode(batch)
-            let deliveryResult = try await uploadPayloadsWithOutbox([data], to: url)
+            let payloads = try LabResultImportBatchFactory
+                .boundedBatches(from: batch)
+                .map { try encoder.encode($0) }
+            let deliveryResult = try await uploadPayloadsWithOutbox(payloads, to: url)
             let outboxNotice = lastOutboxNotice
             statusIsError = false
             pendingExportImportSummary = nil
@@ -6377,10 +6460,21 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         refreshPendingOutboxCount()
         if upload.summary.failedCount > 0
             || !enqueuedItemIDs.isDisjoint(with: remainingItemIDs) {
+            if executionMode == .foreground {
+                noteManualDeliveryFailure(upload.summary.failedDescriptions.first)
+            }
             lastOutboxNotice = upload.summary.failedDescriptions.first.map {
                 " Durable Direct retry remains queued: \($0)"
             } ?? " Durable Direct retry remains queued."
             schedulePendingBackgroundOutboxUploadsIfAllowed()
+            return PayloadDelivery(
+                directUpload: nil,
+                connectionGeneration: expectedGeneration
+            )
+        }
+        // The summary counts quarantine events directly.
+        if upload.summary.quarantinedCount > 0 {
+            lastOutboxNotice = " Your server permanently rejected an upload, so it was moved aside. Review it under Connection."
             return PayloadDelivery(
                 directUpload: nil,
                 connectionGeneration: expectedGeneration
@@ -6842,6 +6936,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         let pendingItems = try outbox.uploadablePendingItems(for: receiverIdentity)
         var attemptedCount = 0
         var uploadedCount = 0
+        var quarantinedCount = 0
         var failedItemIDs: [String] = []
         var failedDescriptions: [String] = []
         var lastDirectUploadResult: ReceiverUploadResult?
@@ -6886,6 +6981,39 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 )
                 break
             } catch {
+                if case ReceiverClientError.unsuccessfulStatusCode(let statusCode, let responseBody) = error,
+                   let rejection = PermanentUploadRejection.classify(
+                       statusCode: statusCode,
+                       errorCode: PermanentUploadRejection.errorCode(fromResponseBody: responseBody)
+                   ) {
+                    // Resending the same bytes can never succeed, and the item would block
+                    // every upload behind it. Move it aside and keep going.
+                    try requireCurrentConnectionGeneration(expectedGeneration)
+                    // A storage error here must not escape and discard this flush's counts: the
+                    // item then counts as failed and is retried or quarantined on the next flush.
+                    if let outcome = try? outbox.quarantineItemReturningCheckpoint(
+                        id: item.id,
+                        reason: rejection,
+                        statusCode: statusCode
+                    ) {
+                        // Move the lane cursor past the rejected window so the next sync does
+                        // not rebuild and re-reject the same bytes. No upload proof is recorded.
+                        // The item is quarantined either way, so the loop keeps going. A cursor
+                        // failure is surfaced as a failure description, not swallowed.
+                        do {
+                            try cursorFinalizer.completeAfterQuarantine(
+                                outcome,
+                                receiverBindingID: receiverIdentity
+                            )
+                        } catch {
+                            failedDescriptions.append(describe(error))
+                        }
+                        outbox.noteDiagnosticDelivery(itemID: item.id, outcome: .rejected)
+                        quarantinedCount += 1
+                        noteQuarantinedUpload(rejection, statusCode: statusCode)
+                        continue
+                    }
+                }
                 outbox.noteDiagnosticDelivery(itemID: item.id, outcome: .failed)
                 failedItemIDs.append(item.id)
                 failedDescriptions.append(describe(error))
@@ -6898,10 +7026,36 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 attemptedCount: attemptedCount,
                 uploadedCount: uploadedCount,
                 failedItemIDs: failedItemIDs,
-                failedDescriptions: failedDescriptions
+                failedDescriptions: failedDescriptions,
+                quarantinedCount: quarantinedCount
             ),
             lastDirectUploadResult: lastDirectUploadResult
         )
+    }
+
+    /// Logs (visibly, in the activity log) that a rejected upload was moved aside.
+    private func noteQuarantinedUpload(_ rejection: PermanentUploadRejection, statusCode: Int) {
+        refreshPendingOutboxCount()
+        appendActivityLog(
+            "[Outbox] Moved one upload aside after \(rejection.userDescription) (HTTP \(statusCode)). "
+                + "Later uploads continue. Review it under Connection.",
+            isError: true
+        )
+    }
+
+    /// The user's "discard" action for uploads the server permanently rejected.
+    func discardQuarantinedUploads() {
+        guard let outbox else { return }
+        do {
+            let count = try outbox.discardAllQuarantinedItems()
+            refreshPendingOutboxCount()
+            statusIsError = false
+            statusMessage = "[Outbox] Discarded \(CompanionCopy.count(count, "rejected upload")). Apple Health data itself is not deleted."
+        } catch {
+            refreshPendingOutboxCount()
+            statusIsError = true
+            statusMessage = "[Outbox] Could not discard rejected uploads: \(describe(error))"
+        }
     }
 
     private func makeProductionMailboxDelivery() throws -> ProductionMailboxDelivery {
@@ -6973,10 +7127,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         guard !taskUIPublicationIsSuppressed else { return }
         do {
             pendingOutboxCount = try outbox?.pendingItems().count ?? 0
+            quarantinedUploadCount = try outbox?.quarantinedItems().count ?? 0
         } catch {
             outbox = nil
             privateStorageAdmissionReady = false
             pendingOutboxCount = 0
+            quarantinedUploadCount = 0
             hasPendingSleepTransition = sleepStorageMayNeedRecovery()
             hasPendingOutboxDeletion = true
             return
@@ -7093,7 +7249,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         let time = Self.activityLogTimeFormatter.string(from: Date())
         // HealthRelay lanes log their own outcome verbatim (counts, cursor state, error code; never a value).
         if trimmed.hasPrefix("[ECG]") || trimmed.hasPrefix("[Medication]")
-            || trimmed.hasPrefix("[Manual]") || trimmed.hasPrefix("[Export]") {
+            || trimmed.hasPrefix("[Manual]") || trimmed.hasPrefix("[Export]")
+            || trimmed.hasPrefix("[Outbox]") {
             guard activityLogMessages.last?.hasSuffix(trimmed) != true else { return }
             activityLogMessages = ActivityLogMerger.appending(label: trimmed, lane: nil, time: time, to: activityLogMessages)
             return
@@ -7181,7 +7338,21 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         return "not readable on this iPhone"
     }
 
+    /// Automatic (background) owners are the only place iOS expiry cancels work, so only they add
+    /// the marker that the status sanitizer maps to the iOS pause message. describe() never does,
+    /// so a manual Sync Now cancel keeps its neutral copy.
+    private func describeAutomaticFailure(_ error: Error) -> String {
+        let text = describe(error)
+        guard error is CancellationError else { return text }
+        return text + " | domain=swift.cancellationerror"
+    }
+
     private func describe(_ error: Error) -> String {
+        if error is CancellationError {
+            // Only the caller knows whether iOS stopped the work (Task.isCancelled there), so a bare
+            // CancellationError gets neutral copy instead of the iOS pause message.
+            return "Sync was cancelled before it finished."
+        }
         if let preflightError = error as? ReceiverPairingPreflightError {
             switch preflightError {
             case .mailboxKey(let failure):
@@ -7357,9 +7528,13 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         return describe(error)
     }
 
-    private func publishPairingFailure(_ message: String) {
+    private func publishPairingFailure(_ message: String, status: CompanionStatus = .notice) {
         statusIsError = true
-        statusMessage = message
+        if status == .notice {
+            statusMessage = message
+        } else {
+            setStatus(status, message)
+        }
         guard hasPendingPairing else { return }
         pairingFailurePresentation = CompanionPairingFailurePresentationState(
             rawFailure: message
@@ -7367,6 +7542,10 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
     }
 
     private func publishPairingFailure(_ prefix: String, error: Error) {
-        publishPairingFailure("\(prefix): \(describePairingFailure(error))")
+        // Bundle errors are raised by local validation, before any server is contacted.
+        publishPairingFailure(
+            "\(prefix): \(describePairingFailure(error))",
+            status: error is ReceiverPairingBundleError ? .pairingInputInvalid : .notice
+        )
     }
 }

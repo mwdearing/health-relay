@@ -577,6 +577,7 @@ private struct ReceiverSettingsView: View {
     @State private var showDisconnectFailureAlert = false
     @State private var disconnectFailureMessage = ""
     @State private var showClearQueuedUploadsConfirmation = false
+    @State private var showDiscardRejectedUploadsConfirmation = false
     @State private var showMailboxKeyResetConfirmation = false
 
     var body: some View {
@@ -640,6 +641,14 @@ private struct ReceiverSettingsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(disconnectFailureMessage)
+        }
+        .confirmationDialog("Discard rejected uploads?", isPresented: $showDiscardRejectedUploadsConfirmation, titleVisibility: .visible) {
+            Button("Discard Rejected Uploads", role: .destructive) {
+                viewModel.discardQuarantinedUploads()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your server permanently rejected these uploads, so sending them again would fail. This deletes them from this iPhone. Apple Health data itself is not deleted, but these rejected records are not resent or rebuilt automatically.")
         }
         .confirmationDialog("Reset private sync state?", isPresented: $showClearQueuedUploadsConfirmation, titleVisibility: .visible) {
             Button("Reset Private Sync State", role: .destructive) {
@@ -776,6 +785,25 @@ private struct ReceiverSettingsView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
+            if viewModel.quarantinedUploadCount > 0 {
+                Button(role: .destructive) {
+                    showDiscardRejectedUploadsConfirmation = true
+                } label: {
+                    Label(
+                        "Discard Rejected Uploads (\(viewModel.quarantinedUploadCount))",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+            if viewModel.omittedWaveformCount > 0 {
+                Text("\(viewModel.omittedWaveformCount) ECG recording(s) were sent without their waveform because a sample was missing, invalid, or too large to send.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if viewModel.pendingOutboxCount > 0
                 || viewModel.hasPendingSleepTransition
                 || viewModel.hasPendingOutboxDeletion
@@ -805,6 +833,7 @@ private struct ReceiverSettingsView: View {
 
     private var showsDangerZone: Bool {
         viewModel.canSendConnectionTest
+            || viewModel.quarantinedUploadCount > 0
             || viewModel.pendingOutboxCount > 0
             || viewModel.hasPendingSleepTransition
             || viewModel.hasPendingOutboxDeletion
@@ -1186,41 +1215,43 @@ private struct PairingDestinationReviewView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Review where this iPhone will connect")
-                    .font(.title2.weight(.semibold))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Receiver")
-                        .font(.caption.weight(.semibold))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Review where this iPhone will connect")
+                        .font(.title2.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Receiver")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.relaySecondaryText)
+                        Text(destination.receiverAuthority)
+                            .font(.body.monospaced())
+                            .accessibilityLabel("Receiver destination, \(destination.receiverAuthority)")
+                            .accessibilityHint("Canonical server host and non-default port")
+                    }
+                    Label(
+                        appBuildShowsMailboxPairing(destination.transport) ? "Mailbox delivery" : "Direct delivery",
+                        systemImage: appBuildShowsMailboxPairing(destination.transport) ? "envelope" : "arrow.up.right"
+                    )
+                    Text(
+                        destination.transport == .direct || appBuildShowsMailboxPairing(destination.transport)
+                            ? destination.privacySummary
+                            : "Direct delivery is used in this build. Check the receiver address above before you continue."
+                    )
+                        .font(.subheadline)
                         .foregroundStyle(.relaySecondaryText)
-                    Text(destination.receiverAuthority)
-                        .font(.body.monospaced())
-                        .accessibilityLabel("Receiver destination")
-                        .accessibilityHint("Canonical server host and non-default port")
+                    Spacer(minLength: 12)
+                    Button(action: onContinue) {
+                        Text("Continue").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Continue with this receiver")
+                    .accessibilityHint("Confirms this destination and continues pairing")
+                    Button("Cancel", role: .cancel, action: onCancel)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("Cancel destination review")
                 }
-                Label(
-                    appBuildShowsMailboxPairing(destination.transport) ? "Mailbox delivery" : "Direct delivery",
-                    systemImage: appBuildShowsMailboxPairing(destination.transport) ? "envelope" : "arrow.up.right"
-                )
-                Text(
-                    destination.transport == .direct || appBuildShowsMailboxPairing(destination.transport)
-                        ? destination.privacySummary
-                        : "Direct delivery is used in this build. Check the receiver address above before you continue."
-                )
-                    .font(.subheadline)
-                    .foregroundStyle(.relaySecondaryText)
-                Spacer()
-                Button(action: onContinue) {
-                    Text("Continue").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityLabel("Continue with this receiver")
-                .accessibilityHint("Confirms this destination and continues pairing")
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Cancel destination review")
+                .padding(24)
             }
-            .padding(24)
             .navigationTitle("Confirm destination")
             .navigationBarTitleDisplayMode(.inline)
         }

@@ -75,9 +75,33 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
 
     private func finalize(_ record: FileOutboxFinalizationRecord) throws {
         if let checkpoint = record.cursorCheckpoint {
-            try finalizeCursor(checkpoint)
+            if record.hasQuarantinedEntries {
+                // A quarantined sibling was never accepted: move the cursor, record no proof.
+                try saveCursor(checkpoint)
+            } else {
+                try finalizeCursor(checkpoint)
+            }
         }
-        let retirements = record.eligiblePendingGenerationRetirements
+        var retirements = record.eligiblePendingGenerationRetirements
+        var parkedToRemove: [String: Int] = [:]
+        if let receiverIdentity = record.receiverIdentity {
+            if record.hasQuarantinedEntries {
+                // Never apply a retirement because of a rejected window. Park it on the lane,
+                // to apply when a later window on this receiver finishes clean.
+                try outbox.deferRetirements(retirements, receiverIdentity: receiverIdentity)
+                retirements = [:]
+            } else {
+                // A clean finish applies a parked retirement only for a type code this
+                // window itself covers, and never overrides the window's own count.
+                let parked = try outbox.deferredRetirements(receiverIdentity: receiverIdentity)
+                let applicable = parked.filter { key, _ in
+                    record.pendingGenerationRetirements[key] != nil
+                        && (key != "steps" || record.stepsRawAndDailyCoverage == true)
+                }
+                retirements.merge(applicable) { current, _ in current }
+                parkedToRemove = applicable
+            }
+        }
         if !retirements.isEmpty {
             guard let pendingGenerationStore else {
                 throw FileOutboxCursorCheckpointError.pendingCommit
@@ -87,10 +111,43 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
                 typeCodes: retirements.keys.sorted()
             )
         }
+        // Remove parked entries only after the pending clear succeeded; a replay re-applies
+        // them, which is safe because the clear matches on generation.
+        if let receiverIdentity = record.receiverIdentity, !parkedToRemove.isEmpty {
+            let parked = try outbox.deferredRetirements(receiverIdentity: receiverIdentity)
+            let remainder = parked.filter { parkedToRemove[$0.key] == nil }
+            try outbox.setDeferredRetirements(remainder, receiverIdentity: receiverIdentity)
+        }
         try outbox.acknowledgeFinalizationRecord(record)
     }
 
     private func finalizeCursor(_ checkpoint: FileOutboxCursorCheckpoint) throws {
+        try saveCursor(checkpoint)
+        finalizeUploadProof(checkpoint)
+    }
+
+    /// The one post-quarantine step both upload paths call. A dropped window moves the cursor
+    /// past itself. Otherwise its remaining siblings may already be acknowledged, so finalize
+    /// now instead of waiting for the next pass, which would stall the cursor.
+    public func completeAfterQuarantine(
+        _ outcome: FileOutboxQuarantineOutcome,
+        receiverBindingID: String
+    ) throws {
+        if let checkpoint = outcome.cursorCheckpoint {
+            try advanceCursorPastQuarantine(checkpoint)
+        } else {
+            _ = try finalizeDirectAcknowledgments(receiverBindingID: receiverBindingID)
+        }
+    }
+
+    /// Advances the lane cursor past a permanently rejected window that was quarantined.
+    /// Only the cursor moves. No upload proof is recorded, because the receiver never
+    /// accepted the data; the quarantined payload stays on device for review.
+    public func advanceCursorPastQuarantine(_ checkpoint: FileOutboxCursorCheckpoint) throws {
+        try saveCursor(checkpoint)
+    }
+
+    private func saveCursor(_ checkpoint: FileOutboxCursorCheckpoint) throws {
         if try cursorStore.cursorValue(
             receiverBindingID: checkpoint.receiverIdentity,
             sourceKey: checkpoint.sourceKey,
@@ -103,7 +160,6 @@ public final class OutboxDeliveryCursorFinalizer: OutboxDeliveryCommitFinalizing
                 cursorKind: checkpoint.cursorKind
             )
         }
-        finalizeUploadProof(checkpoint)
     }
 
     private func finalizationRecord(

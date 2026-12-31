@@ -212,10 +212,41 @@ public struct CompanionSyncNowCompletionSummary: Equatable, Sendable {
 }
 
 public enum CompanionSyncNowCompletion {
+    /// Shown when iOS ended the app's background time and cancelled a Sync Now run. Nothing
+    /// failed: queued uploads are kept and the next Sync Now continues.
+    public static let pausedByIOSMessage =
+        "Sync paused because iOS stopped background time. Open HealthRelay and tap Sync Now to continue; queued uploads are kept."
+
+    /// Shown when a manual Sync Now run is cancelled. Only the automatic owner is reached by the
+    /// iOS expiry handler, so a manual cancel is never described as an iOS pause.
+    public static let manualCancelledMessage = "Sync was cancelled before it finished. Tap Sync Now to try again."
+
+    /// Shown when Sync Now cannot start because a background upload is still finishing.
+    public static let backgroundUploadStillFinishingMessage =
+        "A background upload is still finishing. Try again in a moment."
+
+    /// True when a delivery failure description carries an HTTP status from the receiver, so the
+    /// server was reached and refused the upload. A transport failure has no such status.
+    /// A permanent server rejection is an HTTP 4xx other than 408 and 429, which are retryable.
+    /// A 5xx or a transient 429/408 leaves the uploads queued.
+    public static func isServerRejection(_ failureDescription: String) -> Bool {
+        guard let range = failureDescription.range(of: "code=http_") else { return false }
+        let digits = failureDescription[range.upperBound...].prefix(3)
+        guard digits.count == 3, let status = Int(digits) else { return false }
+        return (400...499).contains(status) && status != 408 && status != 429
+    }
+
     public static func summary(
-        pendingOutboxCount: Int
+        pendingOutboxCount: Int,
+        firstDeliveryFailure: String? = nil
     ) -> CompanionSyncNowCompletionSummary {
-        CompanionSyncNowCompletionSummary(
+        if let failure = firstDeliveryFailure, isServerRejection(failure) {
+            return CompanionSyncNowCompletionSummary(
+                message: "Sync stopped: \(failure)",
+                isError: true
+            )
+        }
+        return CompanionSyncNowCompletionSummary(
             message: "Sync complete. Queued uploads: \(pendingOutboxCount).",
             isError: false
         )
@@ -234,6 +265,22 @@ public enum CompanionPrimaryStatusMessage {
         }
 
         let message = trimmed.lowercased()
+        // Consent refusals are written for people; keep them out of every substring heuristic below.
+        if message.contains("data-sharing disclosure") {
+            if message.contains("testing the connection") {
+                return "Data sharing is off. Open Settings > Data Sharing to agree before testing the connection."
+            }
+            if message.contains("queued uploads") {
+                return "Data sharing is off. Queued uploads stay on this iPhone until you agree in Settings > Data Sharing."
+            }
+            return "Data sharing is off. Open Settings > Data Sharing to agree before syncing."
+        }
+        // Pairing input that failed local validation never reached a server. Classify it by the
+        // typed error's name (the NSError domain), before any text heuristic can read the
+        // module name or the description.
+        if let pairingInputMessage = pairingInputMessage(from: message) {
+            return pairingInputMessage
+        }
         let mailboxPreflightMessages = [
             "mailbox_key_lost": "Mailbox connection key lifecycle: lost. Pairing stopped before contacting your server.",
             "mailbox_key_revoked": "Mailbox connection key lifecycle: revoked. Pairing stopped before contacting your server.",
@@ -276,6 +323,10 @@ public enum CompanionPrimaryStatusMessage {
         ]
         for (code, copy) in pairingRedeemMessages where message.contains(code) {
             return copy
+        }
+        // iOS ended background time: not a failure, and never pairing related.
+        if message.contains("ios stopped background time") {
+            return CompanionSyncNowCompletion.pausedByIOSMessage
         }
         if message.contains("sync complete") {
             return "Sync complete"
@@ -353,6 +404,10 @@ public enum CompanionPrimaryStatusMessage {
             let diagnostic = diagnosticCode(from: trimmed)
             return "Bridge URL is invalid\(diagnostic). Reconnect from setup link or check manual URL."
         }
+        if isAppTransportSecurityFailure(message) {
+            let diagnostic = diagnosticCode(from: trimmed)
+            return "\(appTransportSecurityMessagePrefix)\(diagnostic). Use an HTTPS receiver URL or the receiver's private LAN IP address, then retry."
+        }
         if isLocalNetworkPairingFailure(message) {
             let diagnostic = diagnosticCode(from: trimmed)
             return "Pairing could not reach your server\(diagnostic). Allow Local Network access, check Wi-Fi or VPN routing, make sure the server is running, then retry."
@@ -390,6 +445,10 @@ public enum CompanionPrimaryStatusMessage {
             }
             return "Disconnected"
         }
+        // Only the explicit Swift cancellation domain means iOS paused us, not a bare word match.
+        if message.contains("domain=swift.cancellationerror") {
+            return CompanionSyncNowCompletion.pausedByIOSMessage
+        }
         if isError {
             if message.contains("healthkit") || message.contains("apple health") {
                 let category = syncCategory(from: message)
@@ -401,6 +460,25 @@ public enum CompanionPrimaryStatusMessage {
             return "Something needs attention"
         }
         return "Ready"
+    }
+
+    private static func pairingInputMessage(from lowercasedMessage: String) -> String? {
+        guard lowercasedMessage.contains("domain=healthbridgecompanion.receiverpairingbundleerror")
+            || lowercasedMessage.contains("domain=healthbridgecompanioncore.receiverpairingbundleerror")
+            || lowercasedMessage.contains("domain=receiverpairingbundleerror")
+        else { return nil }
+        // The diagnostic suffix repeats the description; match the description before it.
+        let body = lowercasedMessage.components(separatedBy: " | domain=").first ?? lowercasedMessage
+        if let match = ReceiverPairingBundleError.allCases.first(where: {
+            let description = ($0.errorDescription ?? "").lowercased()
+            // Exact match on the whole message or on its tail after ": ", so one
+            // description that happens to appear inside another cannot match.
+            guard !description.isEmpty else { return false }
+            return body == description || body.hasSuffix(": " + description)
+        }) {
+            return match.userMessage
+        }
+        return "This setup information could not be used. Check it and try again."
     }
 
     private static func diagnosticCode(from rawMessage: String) -> String {
@@ -465,6 +543,17 @@ public enum CompanionPrimaryStatusMessage {
         return failureMarkers.contains { message.contains($0) }
     }
 
+    static let appTransportSecurityMessagePrefix =
+        "This build only allows unencrypted HTTP to private LAN IP addresses, single-label names or .local names"
+
+    /// NSURLErrorAppTransportSecurityRequiresSecureConnection (-1022): plain HTTP to a
+    /// qualified hostname, which is not a reachability problem.
+    private static func isAppTransportSecurityFailure(_ message: String) -> Bool {
+        message.contains("code=-1022")
+            || message.contains("errordomain -1022")
+            || message.contains("app transport security")
+    }
+
     private static func isLocalNetworkPairingFailure(_ message: String) -> Bool {
         let isPairingMessage = message.contains("pairing")
             || message.contains("setup link")
@@ -509,6 +598,7 @@ public struct CompanionPairingFailurePresentationState: Equatable, Sendable {
             "pairing_redeem_invalid_response",
             "pairing_redeem_receiver_url_mismatch",
             "pairing_redeem_empty_device_credential",
+            "receiverpairingbundleerror",
         ]
         if preciseFailureCodes.contains(where: normalized.contains) {
             message = CompanionPrimaryStatusMessage.sanitized(
@@ -522,7 +612,9 @@ public struct CompanionPairingFailurePresentationState: Equatable, Sendable {
             from: rawFailure,
             isError: true
         )
-        if sanitized.hasPrefix("Pairing could not reach your server")
+        if sanitized.hasPrefix(CompanionPrimaryStatusMessage.appTransportSecurityMessagePrefix) {
+            message = "Pairing is blocked because this build only allows unencrypted HTTP to private LAN IP addresses, single-label names or .local names. Use an HTTPS receiver URL or the receiver's private LAN IP address, then retry."
+        } else if sanitized.hasPrefix("Pairing could not reach your server")
             || sanitized.hasPrefix("Sync failed: your server is not reachable")
         {
             message = "Pairing could not reach your server. Check Local Network access, Wi-Fi or VPN routing, and the server, then retry."
@@ -806,6 +898,11 @@ public enum CompanionStatus: Equatable, Sendable {
     case mailboxFolderReady
     case connectionFailed
     case syncFailed(CompanionSyncArea)
+    /// A send was refused because the data-sharing disclosure has not been accepted.
+    case consentRequired
+    /// Pairing input (setup link, QR code, server address or invitation code) failed local
+    /// validation. No server was contacted.
+    case pairingInputInvalid
 }
 
 /// The status card's and connection card's decisions about the current status text.
@@ -864,6 +961,10 @@ public enum CompanionStatusPresentation {
             return "Sync Failed"
         case .connectionFailed:
             return "Connection Failed"
+        case .consentRequired:
+            return "Data Sharing Is Off"
+        case .pairingInputInvalid:
+            return "Check Setup Details"
         case .notice, .connectionVerified, .mailboxFolderReady:
             // The single remaining substring fallback for unclassified text.
             return syncErrorTitle(message: message)
@@ -882,7 +983,7 @@ public enum CompanionStatusPresentation {
 
     public static func connectionNotice(status: CompanionStatus, message: String, isError: Bool) -> String {
         switch status {
-        case .connectionVerified, .mailboxFolderReady, .connectionFailed:
+        case .connectionVerified, .mailboxFolderReady, .connectionFailed, .consentRequired, .pairingInputInvalid:
             let raw = message.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { return "" }
             return CompanionPrimaryStatusMessage.sanitized(from: raw, isError: isError)

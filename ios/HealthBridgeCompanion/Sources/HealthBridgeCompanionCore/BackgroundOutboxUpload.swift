@@ -280,6 +280,9 @@ public struct BackgroundUploadTaskCompletion: Codable, Equatable, Sendable {
     public let statusCode: Int?
     public let hadTransportError: Bool
     public let sleepMinimumResetEpoch: UInt64?
+    /// The receiver's `{"error": "<code>"}` value, when the response carried one. Only
+    /// used to tell a permanent rejection from a transient one (see `PermanentUploadRejection`).
+    public let responseErrorCode: String?
     /// Seconds the receiver asked us to wait after HTTP 429, if it sent a usable `Retry-After`.
     public let retryAfterSeconds: Int?
 
@@ -287,11 +290,13 @@ public struct BackgroundUploadTaskCompletion: Codable, Equatable, Sendable {
         statusCode: Int?,
         hadTransportError: Bool,
         sleepMinimumResetEpoch: UInt64?,
+        responseErrorCode: String? = nil,
         retryAfterSeconds: Int? = nil
     ) {
         self.statusCode = statusCode
         self.hadTransportError = hadTransportError
         self.sleepMinimumResetEpoch = sleepMinimumResetEpoch
+        self.responseErrorCode = responseErrorCode
         self.retryAfterSeconds = retryAfterSeconds
     }
 }
@@ -317,6 +322,8 @@ public enum DirectUploadFinalizationOutcome: Equatable, Sendable {
     case recovered
     case retired
     case retained
+    /// The receiver permanently rejected the item; it was moved aside so later items can send.
+    case quarantined
 }
 
 public enum DirectUploadFinalizer {
@@ -326,8 +333,9 @@ public enum DirectUploadFinalizer {
         currentReceiverGeneration: String,
         currentReceiverBindingID: String?,
         recoverSleepBaseline: (String, UInt64) throws -> Void,
-        retire: (String, String) throws -> Void
-    ) rethrows -> DirectUploadFinalizationOutcome {
+        retire: (String, String) throws -> Void,
+        quarantine: ((String, PermanentUploadRejection, Int) throws -> Void)? = nil
+    ) throws -> DirectUploadFinalizationOutcome {
         guard descriptor.receiverGeneration == currentReceiverGeneration,
               descriptor.receiverBindingID == currentReceiverBindingID else {
             return .stale
@@ -338,6 +346,19 @@ public enum DirectUploadFinalizer {
            completion.statusCode == 409 {
             try recoverSleepBaseline(descriptor.itemID, minimumResetEpoch)
             return .recovered
+        }
+
+        // A 413 is answered before the receiver reads the body, so the connection may be
+        // reported as failed even though the status arrived.
+        if let statusCode = completion.statusCode,
+           !completion.hadTransportError || statusCode == 413,
+           let rejection = PermanentUploadRejection.classify(
+               statusCode: statusCode,
+               errorCode: completion.responseErrorCode
+           ),
+           let quarantine {
+            try quarantine(descriptor.itemID, rejection, statusCode)
+            return .quarantined
         }
 
         guard !completion.hadTransportError,
@@ -458,6 +479,23 @@ public final class FileBackgroundUploadTaskOwnershipStore: @unchecked Sendable {
         }
     }
 
+    /// Removes the record only while no completion has been saved for it, under one lock hold.
+    /// Returns false when the record is gone or a delegate callback saved a completion first,
+    /// in which case that callback owns finalizing the record.
+    @discardableResult
+    public func removeIfCompletionUnrecorded(taskID: Int) throws -> Bool {
+        var removed = false
+        try mutate { manifest in
+            guard let index = manifest.records.firstIndex(where: { $0.taskID == taskID }),
+                  manifest.records[index].completion == nil else {
+                return
+            }
+            manifest.records.remove(at: index)
+            removed = true
+        }
+        return removed
+    }
+
     private func mutate(_ update: (inout Manifest) throws -> Void) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -518,6 +556,34 @@ public final class FileBackgroundUploadTaskOwnershipStore: @unchecked Sendable {
             ofItemAtPath: url.path
         )
         #endif
+    }
+}
+
+/// Finds ownership records that no live background task can ever complete. A record
+/// without a saved completion whose task has left the session is stale: the completion
+/// callback ran but could not be saved (for example, storage was full), so nothing will
+/// remove the record. The outbox already reflects the real outcome, so dropping the record
+/// is safe; leaving it blocks every gate that needs an empty ledger.
+public enum BackgroundUploadLedgerReconciler {
+    public static func orphans(
+        records: [BackgroundUploadTaskOwnership],
+        liveTaskIDs: Set<Int>
+    ) -> [BackgroundUploadTaskOwnership] {
+        records.filter { $0.completion == nil && !liveTaskIDs.contains($0.taskID) }
+    }
+
+    /// Reclaims only records that were already absent from the session on the previous pass.
+    /// A record absent once may belong to a task that is about to be registered, or to a
+    /// callback that is still finishing, so it is confirmed on a second pass before removal.
+    public static func confirmedOrphans(
+        records: [BackgroundUploadTaskOwnership],
+        liveTaskIDs: Set<Int>,
+        previouslySuspected: Set<Int>
+    ) -> (confirmed: [BackgroundUploadTaskOwnership], suspected: Set<Int>) {
+        let absent = orphans(records: records, liveTaskIDs: liveTaskIDs)
+        let confirmed = absent.filter { previouslySuspected.contains($0.taskID) }
+        let suspected = Set(absent.map(\.taskID)).subtracting(confirmed.map(\.taskID))
+        return (confirmed, suspected)
     }
 }
 

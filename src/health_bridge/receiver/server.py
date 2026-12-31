@@ -105,6 +105,10 @@ INTAKE_CONTEXT_SCHEMA: Final = "healthrelay.intake-context"
 INTAKE_CONTEXT_VERSIONS: Final = ["1.0"]
 INTAKE_CONTEXT_FEATURES: Final = ["upsert", "delete", "link_projection"]
 PAIRING_REDEEM_LIMIT: Final = 5
+# Ceilings for the configurable limits. The pairing budget is the only brute-force
+# guard on pairing redemption, so it cannot be raised without bound.
+MAX_PAIRING_REDEEM_ATTEMPTS: Final = 20
+MAX_CONNECTIONS_PER_CLIENT_LIMIT: Final = 64
 PAIRING_REDEEM_WINDOW_SECONDS: Final = 60
 PAIRING_REDEEM_MAX_CLIENTS: Final = 1_024
 INTAKE_RATE_LIMIT_COUNT: Final = 60
@@ -302,6 +306,7 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         batch_rate_limit_count: int = BATCH_RATE_LIMIT_COUNT,
         max_connections: int = MAX_CONCURRENT_CONNECTIONS,
         max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+        pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
         request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS,
         rejection_counter: RejectionCounter | None = None,
     ) -> None:
@@ -321,7 +326,9 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         )
         self.mailbox_worker: MailboxRuntimeWorker | None = mailbox_worker
         self.pairing_redeem_limiter: PairingRedeemRateLimiter = (
-            PairingRedeemRateLimiter()
+            PairingRedeemRateLimiter(
+                max_attempts=pairing_redeem_attempts,
+            )
         )
         self.intake_limiter: IntakeRateLimiter = IntakeRateLimiter(
             max_batches=intake_rate_limit_count,
@@ -341,6 +348,15 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         )
         if ":" in host:
             self.address_family = socket.AF_INET6
+        if not 1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT:
+            msg = (
+                "max_connections_per_client must be 1 to "
+                f"{MAX_CONNECTIONS_PER_CLIENT_LIMIT}"
+            )
+            raise ValueError(msg)
+        if not 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS:
+            msg = f"pairing_redeem_attempts must be 1 to {MAX_PAIRING_REDEEM_ATTEMPTS}"
+            raise ValueError(msg)
         try:
             super().__init__((host, port), ReceiverRequestHandler)
         except OSError as exc:
@@ -1199,6 +1215,21 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
             return
 
 
+def _validate_connection_limits(
+    max_connections_per_client: int,
+    pairing_redeem_attempts: int,
+) -> None:
+    if not 1 <= max_connections_per_client <= MAX_CONNECTIONS_PER_CLIENT_LIMIT:
+        msg = (
+            "max_connections_per_client must be 1 to "
+            f"{MAX_CONNECTIONS_PER_CLIENT_LIMIT}"
+        )
+        raise ValueError(msg)
+    if not 1 <= pairing_redeem_attempts <= MAX_PAIRING_REDEEM_ATTEMPTS:
+        msg = f"pairing_redeem_attempts must be 1 to {MAX_PAIRING_REDEEM_ATTEMPTS}"
+        raise ValueError(msg)
+
+
 def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     db_path: Path,
     host: str,
@@ -1212,7 +1243,11 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     intake_rate_limit_count: int = INTAKE_RATE_LIMIT_COUNT,
     intake_rate_limit_window_seconds: float = INTAKE_RATE_LIMIT_WINDOW_SECONDS,
     batch_rate_limit_count: int = BATCH_RATE_LIMIT_COUNT,
+    max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+    pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
 ) -> ReceiverHTTPServer:
+    # Refuse out-of-range limits before the database is touched.
+    _validate_connection_limits(max_connections_per_client, pairing_redeem_attempts)
     initialize_database(db_path)
     return ReceiverHTTPServer(
         host=host,
@@ -1226,6 +1261,8 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
         intake_rate_limit_count=intake_rate_limit_count,
         intake_rate_limit_window_seconds=intake_rate_limit_window_seconds,
         batch_rate_limit_count=batch_rate_limit_count,
+        max_connections_per_client=max_connections_per_client,
+        pairing_redeem_attempts=pairing_redeem_attempts,
     )
 
 
@@ -1273,6 +1310,8 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
     intake_context_enabled: bool = False,
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     on_listening: Callable[[str, int], None] | None = None,
+    max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+    pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
 ) -> None:
     worker = (
         MailboxRuntimeWorker(db_path=db_path, mailbox_root=mailbox_root)
@@ -1289,6 +1328,8 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
             mailbox_worker=worker,
             intake_context_enabled=intake_context_enabled,
             request_timeout_seconds=request_timeout_seconds,
+            max_connections_per_client=max_connections_per_client,
+            pairing_redeem_attempts=pairing_redeem_attempts,
         ) as server,
         database_lifecycle_lock(db_path, exclusive=False, create=False),
     ):
