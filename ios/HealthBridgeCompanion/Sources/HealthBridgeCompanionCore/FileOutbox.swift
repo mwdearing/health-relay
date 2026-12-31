@@ -1181,7 +1181,8 @@ public final class FileOutbox {
         var history = manifest.projectionHistory ?? [:]
         var completed = manifest.projectionCompleted ?? [:]
         for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
-            let observation = try JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))
+            // A malformed cursor completes no day. The payload still retires, so it cannot stick.
+            guard let observation = try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)) else { continue }
             guard observation.namespace == manifest.observationNamespace,
                   observation.sequence > 0, observation.sequence < manifest.nextSequence,
                   let window = observation.statisticsWindow,
@@ -1271,6 +1272,7 @@ public final class FileOutbox {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !payloads.isEmpty else { return [] }
+        try Self.requireWellFormedProjectionCursors(payloads)
         let prepared = try prepareEnqueueTransaction(
             payloads,
             receiverIdentity: receiverIdentity,
@@ -2539,6 +2541,19 @@ public final class FileOutbox {
 
     private func payloadID(for fileURL: URL) -> String {
         fileURL.deletingPathExtension().lastPathComponent
+    }
+
+    /// Rejects a payload whose daily-projection cursor cannot be decoded, so a malformed
+    /// cursor never reaches the outbox. Payloads that are not batches are not checked here.
+    private static func requireWellFormedProjectionCursors(_ payloads: [Data]) throws {
+        for payload in payloads {
+            guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                guard (try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))) != nil else {
+                    throw SequenceError.invalidManifest
+                }
+            }
+        }
     }
 
     private func prepareEnqueueTransaction(
