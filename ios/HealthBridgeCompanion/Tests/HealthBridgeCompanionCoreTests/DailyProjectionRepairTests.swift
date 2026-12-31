@@ -3,17 +3,18 @@ import XCTest
 @testable import HealthBridgeCompanionCore
 
 final class DailyProjectionRepairTests: XCTestCase {
-    // Acknowledgement must use the zone the producer recorded for the window, not
-    // the device's current zone. The sample omits time_zone_identifier, so only the
-    // stored zone can place its day boundary. Fixed instant: 2026-01-15T03:00Z is
-    // January 14 in America/Chicago and January 15 in UTC; the producer zone is chosen
-    // so it differs from the machine's current zone, which makes the test discriminate.
-    func testAcknowledgementUsesProducerZoneWhenSampleOmitsZoneMetadata() throws {
+    // Acknowledgement must record a day as completed under the producer's zone. A later
+    // window that completes only the next day must then report the earlier day as needing
+    // repair. If acknowledgement used the device zone instead, the day is never recorded as
+    // completed and the repair is silently lost. The fixed instant is 2026-01-15 00:00 in
+    // the producer zone; the zone is chosen to differ from the machine's current zone.
+    func testAcknowledgedProducerZoneDayStillNeedsRepairWhenLaterWindowOmitsIt() throws {
         let zoneID = TimeZone.current.identifier == "America/Chicago" ? "Pacific/Auckland" : "America/Chicago"
         var producer = Calendar(identifier: .gregorian)
         producer.timeZone = try XCTUnwrap(TimeZone(identifier: zoneID))
         let dayStart = try XCTUnwrap(producer.date(from: DateComponents(year: 2026, month: 1, day: 15)))
         let dayEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayStart))
+        let nextEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayEnd))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = try FileOutbox(directory: directory)
@@ -21,50 +22,63 @@ final class DailyProjectionRepairTests: XCTestCase {
         let source = HealthBridgeAppleHealthSource.phone
         let type = "basal_energy"
 
-        let aggregate = HealthKitDailyActivityAggregate(
-            typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: 5, isComplete: true,
-            timeZoneIdentifier: zoneID
-        )
-        let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
-            aggregates: [aggregate], typeCodes: [type], windowStart: dayStart, windowEnd: dayEnd, generatedAt: dayEnd
-        ))
-        let batch = HealthBridgeBatchV1(
-            generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
-            healthTypes: built.healthTypes, samples: built.samples.map { sample in
-                var metadata = sample.metadata
-                metadata["time_zone_identifier"] = nil
-                return HealthBridgeSample(
-                    clientRecordID: sample.clientRecordID, sourceKey: source.sourceKey,
-                    typeCode: sample.typeCode, startTime: sample.startTime, endTime: sample.endTime,
-                    value: sample.value, unit: sample.unit, metadata: metadata
-                )
-            }, workouts: [], sleepSessions: [], deletedRecords: [], sync: built.sync
-        )
+        // Daily aggregate with no time_zone_identifier metadata, so only the stored zone can
+        // place its day boundaries.
+        func zonelessBatch(dayStart: Date, dayEnd: Date, windowEnd: Date, value: Double) throws -> HealthBridgeBatchV1 {
+            let aggregate = HealthKitDailyActivityAggregate(
+                typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: value, isComplete: true,
+                timeZoneIdentifier: zoneID
+            )
+            let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+                aggregates: [aggregate], typeCodes: [type], windowStart: dayStart, windowEnd: windowEnd,
+                generatedAt: windowEnd
+            ))
+            return HealthBridgeBatchV1(
+                generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
+                healthTypes: built.healthTypes, samples: built.samples.map { sample in
+                    var metadata = sample.metadata
+                    metadata["time_zone_identifier"] = nil
+                    return HealthBridgeSample(
+                        clientRecordID: sample.clientRecordID, sourceKey: source.sourceKey,
+                        typeCode: sample.typeCode, startTime: sample.startTime, endTime: sample.endTime,
+                        value: sample.value, unit: sample.unit, metadata: metadata
+                    )
+                }, workouts: [], sleepSessions: [], deletedRecords: [], sync: built.sync
+            )
+        }
 
-        let order = try outbox.reserveDailyProjectionObservation()
+        // Window 1 completes day D in its own batch, then is acknowledged.
+        let batch1 = try zonelessBatch(dayStart: dayStart, dayEnd: dayEnd, windowEnd: dayEnd, value: 5)
+        let order1 = try outbox.reserveDailyProjectionObservation()
         try outbox.noteProjectionStatisticsWindow(
-            batch: batch, order: order, receiverBindingID: receiver,
+            batch: batch1, order: order1, receiverBindingID: receiver,
             typeCodes: [type], start: dayStart, end: dayEnd, calendar: producer
         )
-        // The sample is complete in this batch, so noting the window leaves no repair.
+        let observed1 = try DailyProjectionObservation(
+            order: order1, typeCode: type, statisticsWindow: batch1.exportWindow
+        ).appending(to: batch1)
+        let item1 = try XCTUnwrap(outbox.enqueueSequence(
+            [try JSONEncoder().encode(observed1)], receiverIdentity: receiver, pendingGenerationRetirements: [:]
+        ).first)
+        if let record = try outbox.recordDirectUploadAccepted(itemID: item1.id, receiverIdentity: receiver) {
+            try outbox.acknowledgeFinalizationRecord(record)
+        }
         XCTAssertNil(try outbox.projectionRepairStart(
             receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
         ))
 
-        let observed = try DailyProjectionObservation(
-            order: order, typeCode: type, statisticsWindow: batch.exportWindow
-        ).appending(to: batch)
-        let bytes = try JSONEncoder().encode(observed)
-        let item = try XCTUnwrap(outbox.enqueueSequence(
-            [bytes], receiverIdentity: receiver, pendingGenerationRetirements: [:]
-        ).first)
-        if let record = try outbox.recordDirectUploadAccepted(itemID: item.id, receiverIdentity: receiver) {
-            try outbox.acknowledgeFinalizationRecord(record)
-        }
-        // With the producer zone, the sample's day is complete and the repair is gone.
-        XCTAssertNil(try outbox.projectionRepairStart(
+        // Window 2 covers D and the next day E, and completes only E. D was completed by
+        // window 1, so D must now need repair. Only the producer-zone acknowledgement makes
+        // that true.
+        let batch2 = try zonelessBatch(dayStart: dayEnd, dayEnd: nextEnd, windowEnd: nextEnd, value: 7)
+        let order2 = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch2, order: order2, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: nextEnd, calendar: producer
+        )
+        XCTAssertEqual(try outbox.projectionRepairStart(
             receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
-        ))
+        ), dayStart)
     }
 
     // Repair keys use the canonical type code on every path. A note made with the
