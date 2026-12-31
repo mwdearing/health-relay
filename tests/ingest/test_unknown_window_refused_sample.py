@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 # ruff: noqa: SLF001 -- reuses the corrections fixture helpers, which are private to that module
 import sqlite3
 from pathlib import Path
