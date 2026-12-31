@@ -1020,12 +1020,18 @@ final class BackgroundURLSessionOutboxUploader: NSObject, @unchecked Sendable, U
                     outbox.noteDiagnosticDelivery(itemID: itemID, outcome: .accepted)
                 },
                 quarantine: { itemID, rejection, statusCode in
+                    // Read the binding before quarantining. Without it the cursor checkpoint
+                    // could not be applied, so refuse here: the throw keeps ownership durable
+                    // and the window is retried on a later launch.
+                    let bindingID = try BackgroundQuarantineBinding.require(
+                        settingsStore.receiverBindingID
+                    )
                     let outcome = try outbox.quarantineItemReturningCheckpoint(
                         id: itemID,
                         reason: rejection,
                         statusCode: statusCode
                     )
-                    if let outcome, let bindingID = settingsStore.receiverBindingID {
+                    if let outcome {
                         try self.directCursorFinalizer(outbox: outbox).completeAfterQuarantine(
                             outcome,
                             receiverBindingID: bindingID
