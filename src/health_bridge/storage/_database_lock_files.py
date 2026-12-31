@@ -105,7 +105,8 @@ def open_database_lock_fd(db_path: Path, *, create: bool) -> int:
     else:
         fd = os.open(db_path, flags)
     try:
-        validate_database_lock_stat(db_path, os.fstat(fd))
+        entry = os.fstat(fd)
+        validate_database_lock_stat(db_path, entry)
     except OSError:
         os.close(fd)
         raise
