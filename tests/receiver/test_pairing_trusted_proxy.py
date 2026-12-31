@@ -105,3 +105,10 @@ def test_duplicate_forwarded_lines_join_into_a_chain_and_share_one_bucket() -> N
     joined = "198.51.100.7, 198.51.100.8"
     key = pairing_client_key("127.0.0.1", joined, trust_forwarded_for=True)
     assert key == PROXIED_UNKNOWN_CLIENT_KEY
+
+
+def test_ipv4_mapped_loopback_peer_is_trusted() -> None:
+    key = pairing_client_key(
+        "::ffff:127.0.0.1", "198.51.100.7", trust_forwarded_for=True
+    )
+    assert key == "198.51.100.7"

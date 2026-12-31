@@ -217,9 +217,12 @@ def pairing_client_key(
     if not trust_forwarded_for or forwarded_for is None:
         return peer
     try:
-        if not ipaddress.ip_address(peer).is_loopback:
-            return peer
+        peer_address = ipaddress.ip_address(peer)
     except ValueError:
+        return peer
+    if isinstance(peer_address, ipaddress.IPv6Address) and peer_address.ipv4_mapped:
+        peer_address = peer_address.ipv4_mapped
+    if not peer_address.is_loopback:
         return peer
     parts = [part.strip() for part in forwarded_for.split(",")]
     if len(parts) != 1:
