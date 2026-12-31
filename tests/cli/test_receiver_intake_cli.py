@@ -1363,11 +1363,12 @@ def test_intake_smoke_cli_refuses_a_redirect_instead_of_forwarding_the_token(
         # When
         result = _cli("intake-smoke", "--url", base, "--token-file", str(secret_path))
 
-    # Then the bearer token never reaches the redirect target. Only a request carrying
-    # a Bearer header can leak the token, so assert on that header, not on whether any
-    # connection arrived: an unrelated local process can connect to the port.
+    # Then the bearer token never reaches the redirect target. Assert on the secret
+    # itself, not on a scheme name, so any casing or scheme that carries it is caught.
+    # Assert on the recorded values, not on whether any connection arrived: an
+    # unrelated local process can connect to the port.
     assert result.exit_code == 1
-    leaked = [value for value in seen if value is not None and "Bearer" in value]
+    leaked = [value for value in seen if value is not None and issued.token in value]
     assert not leaked
     assert issued.token not in result.output
 
