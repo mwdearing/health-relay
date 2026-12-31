@@ -5180,6 +5180,7 @@ public final class ReceiverSettingsStore {
 }
 #endif
 
+#if !HEALTH_BRIDGE_MAILBOX_QA
 /// Thrown when an enqueue payload carries a daily-projection cursor that cannot be decoded.
 enum MalformedProjectionCursorError: Error { case malformed }
 
@@ -5195,3 +5196,4 @@ func requireWellFormedProjectionCursors(_ payloads: [Data]) throws {
         }
     }
 }
+#endif
