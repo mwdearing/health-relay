@@ -46,9 +46,10 @@ final class DailyProjectionRepairTests: XCTestCase {
             batch: batch, order: order, receiverBindingID: receiver,
             typeCodes: [type], start: dayStart, end: dayEnd, calendar: producer
         )
-        XCTAssertEqual(try outbox.projectionRepairStart(
+        // The sample is complete in this batch, so noting the window leaves no repair.
+        XCTAssertNil(try outbox.projectionRepairStart(
             receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
-        ), dayStart)
+        ))
 
         let observed = try DailyProjectionObservation(
             order: order, typeCode: type, statisticsWindow: batch.exportWindow
