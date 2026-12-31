@@ -489,7 +489,13 @@ def _unknown_windows(
                 ((start, end),),
                 unknown=True,
             )
-            for record in _records(connection, owner, code=code, daily=True):
+            for record in _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(start, end),
+            ):
                 if not _overlaps(record.start_time, record.end_time, start, end):
                     continue
                 if not (
