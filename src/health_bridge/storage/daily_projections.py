@@ -111,12 +111,13 @@ def projection_metadata(metadata: dict[str, str]) -> bool:
     )
 
 
-def _records(
+def _records(  # noqa: PLR0913 - one optional filter per selector keeps call sites explicit.
     connection: sqlite3.Connection,
     owner: int,
     code: str = "",
     identity: str = "",
     daily: bool = False,
+    overlapping: tuple[str, str] | None = None,
 ) -> list[Record]:
     columns = tuple(Record.model_fields)
     sql = RECORD_SQL
@@ -129,6 +130,17 @@ def _records(
         parameters.append(identity)
     if daily:
         sql += " and kind='daily'"
+    if overlapping is not None:
+        # Same predicate as _overlaps for a single bounded interval, evaluated in SQL
+        # so records that cannot overlap are never loaded. Text comparison matches
+        # Python's for the ISO-8601 UTC timestamps stored here.
+        start, end = overlapping
+        if start == end:
+            sql += " and start_time<=? and end_time>?"
+            parameters.extend([start, start])
+        else:
+            sql += " and start_time<? and end_time>?"
+            parameters.extend([end, start])
     return RECORDS.validate_python(
         [
             dict(zip(columns, row, strict=True))
@@ -344,11 +356,21 @@ def _fence(
                 uncertain,
             ),
         )
-    for record in _records(connection, owner, code=code, daily=True):
-        if _has_newer_fence(
-            connection, scope, record.start_time, record.end_time, observation
-        ):
-            continue
+    single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
+    candidates = (
+        _records(
+            connection,
+            owner,
+            code=code,
+            daily=True,
+            overlapping=(single_start, single_end),
+        )
+        if single_start is not None and single_end is not None
+        else _records(connection, owner, code=code, daily=True)
+    )
+    for record in candidates:
+        # Cheap, pure skips first: the fence query below only runs for records that
+        # could change. Reordering skips changes no result, it only avoids the query.
         if record.kind != "daily" or record.type_code != code:
             continue
         if not any(
@@ -364,6 +386,10 @@ def _fence(
             and comparable
             and record.sequence is not None
             and record.sequence >= observation.order
+        ):
+            continue
+        if _has_newer_fence(
+            connection, scope, record.start_time, record.end_time, observation
         ):
             continue
         status: ProjectionStatus = (
@@ -466,7 +492,21 @@ def _unknown_windows(
                 ((start, end),),
                 unknown=True,
             )
-            for record in _records(connection, owner, code=code, daily=True):
+            for record in _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(start, end),
+            ):
+                if not _overlaps(record.start_time, record.end_time, start, end):
+                    continue
+                if not (
+                    record.namespace != observation.namespace
+                    or record.sequence is None
+                    or record.sequence <= observation.order
+                ):
+                    continue
                 if _has_newer_fence(
                     connection,
                     (owner, code),
@@ -475,16 +515,11 @@ def _unknown_windows(
                     observation,
                 ):
                     continue
-                if _overlaps(record.start_time, record.end_time, start, end) and (
-                    record.namespace != observation.namespace
-                    or record.sequence is None
-                    or record.sequence <= observation.order
-                ):
-                    _save(
-                        connection,
-                        owner,
-                        record.model_copy(update={"status": "unknown"}),
-                    )
+                _save(
+                    connection,
+                    owner,
+                    record.model_copy(update={"status": "unknown"}),
+                )
 
 
 def _seen(connection: sqlite3.Connection, owner: int, fingerprint: str) -> bool:

@@ -357,8 +357,15 @@ public enum DirectUploadFinalizer {
                errorCode: completion.responseErrorCode
            ),
            let quarantine {
-            try quarantine(descriptor.itemID, rejection, statusCode)
-            return .quarantined
+            do {
+                try quarantine(descriptor.itemID, rejection, statusCode)
+                return .quarantined
+            } catch BackgroundQuarantineBinding.Failure.receiverBindingMissing {
+                // Nothing was moved. Report the item as retained, not as an error: the caller
+                // then completes the barrier and the system handler, and the item is retried
+                // on a later launch. A thrown error here would skip that completion and stall.
+                return .retained
+            }
         }
 
         guard !completion.hadTransportError,
@@ -778,5 +785,19 @@ public enum BackgroundUploadRetryDeadline {
         if deadline > now { return deadline }
         defaults.removeObject(forKey: defaultsKey)
         return nil
+    }
+}
+
+/// The receiver binding a background quarantine needs before it may move an item aside.
+/// Without one, the cursor checkpoint cannot be applied, so the quarantine is refused and the
+/// item stays queued.
+public enum BackgroundQuarantineBinding {
+    public enum Failure: Error, Equatable {
+        case receiverBindingMissing
+    }
+
+    public static func require(_ receiverBindingID: String?) throws -> String {
+        guard let receiverBindingID else { throw Failure.receiverBindingMissing }
+        return receiverBindingID
     }
 }
