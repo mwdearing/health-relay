@@ -845,3 +845,29 @@ def test_intake_setup_cli_next_steps_omit_the_database_for_a_service_config(
     assert "--service-config=.private/receiver.json" in restart_arguments
     assert "--db" not in restart_arguments
     assert str(db_path) not in restart_arguments
+
+
+def test_intake_setup_plain_run_waits_for_a_rotation_holding_a_missing_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a rotation has reserved a missing destination by holding its lock
+    db_path = tmp_path / "receiver.sqlite"
+    secret_path = tmp_path / "private" / "intake-token.json"
+    monkeypatch.setattr(cli_receiver, "ROTATION_LOCK_TIMEOUT_SECONDS", 0)
+    held = cli_receiver._acquire_rotation_lock(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+        secret_path,
+    )
+    assert held
+
+    try:
+        # When: an ordinary setup runs against the same missing path
+        result = _cli(*_setup_args(db_path, secret_path))
+    finally:
+        cli_receiver._release_rotation_lock(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+            secret_path,
+        )
+
+    # Then: it is refused, and it claims neither the path nor a token
+    assert result.exit_code != 0
+    assert not secret_path.exists()
