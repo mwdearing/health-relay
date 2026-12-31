@@ -1199,14 +1199,9 @@ public final class FileOutbox {
         manifest.projectionRepairs = repairs
         manifest.projectionHistory = history
         manifest.projectionCompleted = completed
-        // The zone is only needed to compute this acknowledgement; drop it so the
-        // manifest does not grow with every observation.
-        for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
-            if let observation = try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)) {
-                manifest.projectionCalendarZones?[observation.sequence] = nil
-            }
-        }
-        if manifest.projectionCalendarZones?.isEmpty == true { manifest.projectionCalendarZones = nil }
+        // The zone entry is kept here on purpose. This step runs before the transaction
+        // and payload are retired, so a retry must still find the producer zone. Entries
+        // are pruned once their payload is gone; see the follow-up issue.
         try persistManifest(manifest)
     }
     #endif
