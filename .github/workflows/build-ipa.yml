@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build-ipa:
     name: Unsigned iPhone IPA
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     defaults:
       run:
