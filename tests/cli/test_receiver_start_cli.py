@@ -74,8 +74,10 @@ def test_receiver_start_preserves_direct_defaults_and_skips_mailbox_stores(
         on_listening: Callable[[str, int], None],
         max_connections_per_client: int,
         pairing_redeem_attempts: int,
+        trust_forwarded_for: bool,
     ) -> None:
         del on_listening, max_connections_per_client, pairing_redeem_attempts
+        del trust_forwarded_for
         captured.update(
             db_path=db_path,
             host=host,

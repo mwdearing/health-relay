@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -105,6 +106,15 @@ INTAKE_CONTEXT_SCHEMA: Final = "healthrelay.intake-context"
 INTAKE_CONTEXT_VERSIONS: Final = ["1.0"]
 INTAKE_CONTEXT_FEATURES: Final = ["upsert", "delete", "link_projection"]
 PAIRING_REDEEM_LIMIT: Final = 5
+# Opt-in trusted proxy mode (off by default). Only when the direct peer is loopback
+# is X-Forwarded-For read, and a single valid address then keys the per-client
+# budget. Anything else (missing, malformed, or a chain) shares one bucket.
+FORWARDED_FOR_HEADER: Final = "X-Forwarded-For"
+PROXIED_UNKNOWN_CLIENT_KEY: Final = "proxied-unknown"
+# A local process can fake a fresh forwarded address per request, so every redeem in
+# proxy mode also draws from one global budget this many times the per-client one.
+PAIRING_GLOBAL_MULTIPLIER: Final = 10
+PAIRING_GLOBAL_KEY: Final = "all"
 # Ceilings for the configurable limits. The pairing budget is the only brute-force
 # guard on pairing redemption, so it cannot be raised without bound.
 MAX_PAIRING_REDEEM_ATTEMPTS: Final = 20
@@ -189,6 +199,38 @@ class PairingRedeemRateLimiter:
                 return False
             attempts.append(now)
             return True
+
+
+def pairing_client_key(
+    peer: str,
+    forwarded_for: str | None,
+    *,
+    trust_forwarded_for: bool,
+) -> str:
+    """Return the key that the pairing budget is charged to.
+
+    Without trusted proxy mode, or when the direct peer is not loopback, the peer
+    address is the key. With it, a loopback peer's single valid forwarded address
+    replaces the peer, so devices behind one ``tailscale serve`` no longer share
+    one budget.
+    """
+    if not trust_forwarded_for or forwarded_for is None:
+        return peer
+    try:
+        peer_address = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if isinstance(peer_address, ipaddress.IPv6Address) and peer_address.ipv4_mapped:
+        peer_address = peer_address.ipv4_mapped
+    if not peer_address.is_loopback:
+        return peer
+    parts = [part.strip() for part in forwarded_for.split(",")]
+    if len(parts) != 1:
+        return PROXIED_UNKNOWN_CLIENT_KEY
+    try:
+        return str(ipaddress.ip_address(parts[0]))
+    except ValueError:
+        return PROXIED_UNKNOWN_CLIENT_KEY
 
 
 @final
@@ -307,6 +349,7 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         max_connections: int = MAX_CONCURRENT_CONNECTIONS,
         max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
         pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
+        trust_forwarded_for: bool = False,
         request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS,
         rejection_counter: RejectionCounter | None = None,
     ) -> None:
@@ -328,6 +371,13 @@ class ReceiverHTTPServer(ThreadingHTTPServer):
         self.pairing_redeem_limiter: PairingRedeemRateLimiter = (
             PairingRedeemRateLimiter(
                 max_attempts=pairing_redeem_attempts,
+            )
+        )
+        self.trust_forwarded_for: bool = trust_forwarded_for
+        self.pairing_global_limiter: PairingRedeemRateLimiter = (
+            PairingRedeemRateLimiter(
+                max_attempts=pairing_redeem_attempts * PAIRING_GLOBAL_MULTIPLIER,
+                max_clients=1,
             )
         )
         self.intake_limiter: IntakeRateLimiter = IntakeRateLimiter(
@@ -836,8 +886,20 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
         assert_never(result)
 
     def _handle_pairing_redeem(self) -> None:
-        client_key = self.client_address[0]
-        if not self.receiver_server.pairing_redeem_limiter.allow(client_key):
+        server = self.receiver_server
+        # Every header line counts: duplicate lines joined with a comma form a chain,
+        # which the key function refuses to trust, so a second line cannot be used to
+        # pick the value that is read.
+        forwarded_lines = self.headers.get_all(FORWARDED_FOR_HEADER)
+        client_key = pairing_client_key(
+            self.client_address[0],
+            ", ".join(forwarded_lines) if forwarded_lines else None,
+            trust_forwarded_for=server.trust_forwarded_for,
+        )
+        allowed = server.pairing_redeem_limiter.allow(client_key)
+        if allowed and server.trust_forwarded_for:
+            allowed = server.pairing_global_limiter.allow(PAIRING_GLOBAL_KEY)
+        if not allowed:
             self._send_json(
                 HTTPStatus.TOO_MANY_REQUESTS,
                 {"error": "pairing_rate_limited"},
@@ -1245,6 +1307,7 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
     batch_rate_limit_count: int = BATCH_RATE_LIMIT_COUNT,
     max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
     pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
+    trust_forwarded_for: bool = False,
 ) -> ReceiverHTTPServer:
     # Refuse out-of-range limits before the database is touched.
     _validate_connection_limits(max_connections_per_client, pairing_redeem_attempts)
@@ -1263,6 +1326,7 @@ def build_receiver_server(  # noqa: PLR0913 - explicit transport dependencies.
         batch_rate_limit_count=batch_rate_limit_count,
         max_connections_per_client=max_connections_per_client,
         pairing_redeem_attempts=pairing_redeem_attempts,
+        trust_forwarded_for=trust_forwarded_for,
     )
 
 
@@ -1312,6 +1376,7 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
     on_listening: Callable[[str, int], None] | None = None,
     max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
     pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT,
+    trust_forwarded_for: bool = False,
 ) -> None:
     worker = (
         MailboxRuntimeWorker(db_path=db_path, mailbox_root=mailbox_root)
@@ -1330,6 +1395,7 @@ def serve_receiver(  # noqa: PLR0913 - transport dependencies are explicit.
             request_timeout_seconds=request_timeout_seconds,
             max_connections_per_client=max_connections_per_client,
             pairing_redeem_attempts=pairing_redeem_attempts,
+            trust_forwarded_for=trust_forwarded_for,
         ) as server,
         database_lifecycle_lock(db_path, exclusive=False, create=False),
     ):
