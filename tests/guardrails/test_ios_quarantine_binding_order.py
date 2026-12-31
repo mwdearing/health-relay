@@ -27,7 +27,8 @@ def _closure() -> str:
             depth -= 1
             if depth == 0:
                 return source[start : offset + 1]
-    raise AssertionError("quarantine closure has no closing brace")
+    message = "quarantine closure has no closing brace"
+    raise AssertionError(message)
 
 
 def test_binding_is_checked_before_quarantine() -> None:
