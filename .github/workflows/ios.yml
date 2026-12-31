@@ -95,7 +95,7 @@ jobs:
       - name: TEMP repeat reset-admission tests 50 times (remove after timing run)
         continue-on-error: true
         run: |
-          timeout 900 xcodebuild test \
+          perl -e 'alarm shift; exec @ARGV' 900 xcodebuild test \
             -project HealthBridgeCompanion.xcodeproj \
             -scheme HealthBridgeCompanion \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
