@@ -12,6 +12,7 @@ from health_bridge.receiver.batch_acceptance import (
     PreparedBatch,
 )
 from health_bridge.storage.catalog import UndeclaredReferenceError
+from health_bridge.storage.daily_projections import ProjectionObservationInvalidError
 from health_bridge.storage.sleep import StaleOrderedSleepBaselineResetError
 
 if TYPE_CHECKING:
@@ -80,7 +81,7 @@ class DirectHTTPAcceptance:
             )
         except StaleOrderedSleepBaselineResetError as exc:
             return DirectBatchSleepBaselineConflict(exc.current_epoch)
-        except UndeclaredReferenceError:
+        except (UndeclaredReferenceError, ProjectionObservationInvalidError):
             return DirectBatchPayloadInvalid()
         except (sqlite3.Error, OSError):
             return DirectBatchStorageUnavailable()
