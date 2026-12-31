@@ -355,16 +355,16 @@ def _fence(
                 uncertain,
             ),
         )
-    bounded = len(bounds) == 1 and bounds[0][0] is not None and bounds[0][1] is not None
+    single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
     candidates = (
         _records(
             connection,
             owner,
             code=code,
             daily=True,
-            overlapping=(bounds[0][0], bounds[0][1]) if bounded else None,
+            overlapping=(single_start, single_end),
         )
-        if bounded
+        if single_start is not None and single_end is not None
         else _records(connection, owner, code=code, daily=True)
     )
     for record in candidates:
