@@ -97,3 +97,11 @@ def test_default_server_has_no_global_gate(tmp_path: Path) -> None:
         assert isinstance(server.pairing_global_limiter, PairingRedeemRateLimiter)
     finally:
         server.server_close()
+
+
+def test_duplicate_forwarded_lines_join_into_a_chain_and_share_one_bucket() -> None:
+    # The handler joins every X-Forwarded-For line with ", " before keying, so a
+    # second line makes a chain that cannot pick the value that is trusted.
+    joined = "198.51.100.7, 198.51.100.8"
+    key = pairing_client_key("127.0.0.1", joined, trust_forwarded_for=True)
+    assert key == PROXIED_UNKNOWN_CLIENT_KEY

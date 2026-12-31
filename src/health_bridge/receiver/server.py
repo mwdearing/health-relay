@@ -884,9 +884,13 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_pairing_redeem(self) -> None:
         server = self.receiver_server
+        # Every header line counts: duplicate lines joined with a comma form a chain,
+        # which the key function refuses to trust, so a second line cannot be used to
+        # pick the value that is read.
+        forwarded_lines = self.headers.get_all(FORWARDED_FOR_HEADER)
         client_key = pairing_client_key(
             self.client_address[0],
-            self.headers.get(FORWARDED_FOR_HEADER),
+            ", ".join(forwarded_lines) if forwarded_lines else None,
             trust_forwarded_for=server.trust_forwarded_for,
         )
         allowed = server.pairing_redeem_limiter.allow(client_key)
