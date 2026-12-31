@@ -212,6 +212,10 @@ INTAKE_ROUTES_DISABLED_MESSAGE: Final = (
     "Receiver intake routes are not enabled on this receiver. Restart it with "
     "--enable-intake-context to serve the intake-context routes."
 )
+INTAKE_SETUP_LOCK_ALIAS_MESSAGE: Final = (
+    "Receiver intake setup refused: the rotation lock {lock} would replace the "
+    "receiver database or a sidecar."
+)
 RECEIVER_START_LIMITS_MESSAGE: Final = (
     "Receiver start refused: --max-connections-per-client must be 1 to 64 and "
     "--pairing-redeem-attempts must be 1 to 20."
@@ -917,6 +921,11 @@ def _validate_private_secret_output_path(path: Path, *, db: Path) -> None:
         raise OSError(msg)
     if path.is_dir():
         raise IsADirectoryError(str(path))
+    # A FIFO or device would block the rotation prefix read indefinitely, so only
+    # a regular file (or no file yet) is accepted as a destination.
+    if path.exists() and not stat.S_ISREG(path.lstat().st_mode):
+        msg = f"refusing to write private token file to a non-regular file: {path}"
+        raise OSError(msg)
 
 
 def _refuse_receiver_database_destination(path: Path, *, db: Path) -> None:
@@ -1759,7 +1768,11 @@ def intake_setup(  # noqa: PLR0913 -- Typer exposes independent setup options.
     # Held for the whole rotation, prefix check included, because two rotations
     # that read the same old prefix would each activate their own replacement and
     # retire only the token that was already there.
-    rotation_locked = rotate and _acquire_rotation_lock_or_exit(output_secret)
+    # Every setup takes the lock, not only rotations: a plain run that claims a
+    # missing destination must not race a rotation that is reserving the same
+    # path. The lock file itself must never alias the database or its sidecars.
+    _refuse_lock_on_database_path(output_secret, db=db)
+    rotation_locked = _acquire_rotation_lock_or_exit(output_secret)
     try:
         # Read before the write, so the token being replaced is known even though
         # its file is gone afterwards. A file that cannot be named is refused: a
@@ -1810,6 +1823,19 @@ def intake_setup(  # noqa: PLR0913 -- Typer exposes independent setup options.
 
     typer.echo(json.dumps(payload, sort_keys=True))
     return payload
+
+
+def _refuse_lock_on_database_path(output_secret: Path, *, db: Path) -> None:
+    """Refuse setup when its lock file would be the database or a sidecar."""
+    try:
+        _refuse_receiver_database_destination(_rotation_lock_path(output_secret), db=db)
+    except ReceiverDatabaseOutputError as exc:
+        lock = _rotation_lock_path(output_secret)
+        typer.echo(
+            INTAKE_SETUP_LOCK_ALIAS_MESSAGE.format(lock=lock),
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
 
 
 def _acquire_rotation_lock_or_exit(output_secret: Path) -> bool:
@@ -3198,6 +3224,10 @@ def _intake_url_unusable_reason(url: str) -> str | None:
         return "it has no host"
     if not INTAKE_SMOKE_HOST_PATTERN.fullmatch(host):
         return "the host holds characters a request cannot carry"
+    if parsed.query or parsed.fragment:
+        # The capabilities path is appended as raw text, so a query or fragment
+        # would swallow it and setup would register a producer for a bad URL.
+        return "it has a query or fragment"
     return None
 
 
