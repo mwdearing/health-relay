@@ -58,7 +58,7 @@ jobs:
   analyze-swift:
     name: Analyze (swift)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       security-events: write
