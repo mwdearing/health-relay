@@ -306,13 +306,14 @@ def _has_newer_fence(
     )
 
 
-def _fence(
+def _fence(  # noqa: PLR0913 - the optional candidate list lets callers reuse one load.
     connection: sqlite3.Connection,
     key: tuple[int, str, str],
     observation: Observation | None,
     intervals: tuple[tuple[str, str], ...],
     *,
     unknown: bool = False,
+    candidates: list[Record] | None = None,
 ) -> None:
     owner, code, fingerprint = key
     scope = (owner, code)
@@ -356,18 +357,19 @@ def _fence(
                 uncertain,
             ),
         )
-    single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
-    candidates = (
-        _records(
-            connection,
-            owner,
-            code=code,
-            daily=True,
-            overlapping=(single_start, single_end),
+    if candidates is None:
+        single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
+        candidates = (
+            _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(single_start, single_end),
+            )
+            if single_start is not None and single_end is not None
+            else _records(connection, owner, code=code, daily=True)
         )
-        if single_start is not None and single_end is not None
-        else _records(connection, owner, code=code, daily=True)
-    )
     for record in candidates:
         # Cheap, pure skips first: the fence query below only runs for records that
         # could change. Reordering skips changes no result, it only avoids the query.
@@ -485,20 +487,23 @@ def _unknown_windows(
             fingerprint = hashlib.sha256(
                 (observation.model_dump_json() + start + end).encode()
             ).hexdigest()
+            # One SQL load per gap, shared by the fence pass and the unknown pass.
+            records = _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(start, end),
+            )
             _fence(
                 connection,
                 (owner, code, fingerprint),
                 observation,
                 ((start, end),),
                 unknown=True,
+                candidates=records,
             )
-            for record in _records(
-                connection,
-                owner,
-                code=code,
-                daily=True,
-                overlapping=(start, end),
-            ):
+            for record in records:
                 if not _overlaps(record.start_time, record.end_time, start, end):
                     continue
                 if not (
