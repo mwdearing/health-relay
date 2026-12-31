@@ -693,6 +693,7 @@ def prepare_batch(
             connection, source_id(connection, source), code, observation.namespace
         )
     samples: list[Sample] = []
+    gap_closers: list[Sample] = []
     for incoming in sorted(batch.samples, key=is_projection):
         sample = incoming.model_copy(
             update={
@@ -710,6 +711,15 @@ def prepare_batch(
             ),
         ):
             samples.append(sample)
+            gap_closers.append(sample)
+        elif _seen(
+            connection,
+            source_id(connection, sample.source_key),
+            _fingerprint(sample),
+        ):
+            # An exact replay of an already-applied sample still closes its gap.
+            # A stale refusal (not seen before) does not.
+            gap_closers.append(sample)
     deletions = (
         item.model_copy(
             update={
@@ -725,7 +735,7 @@ def prepare_batch(
     deleted = tuple(
         item for item in deletions if _delete(connection, item, observations)
     )
-    _unknown_windows(connection, observations, samples)
+    _unknown_windows(connection, observations, gap_closers)
     return batch.model_copy(
         update={"samples": tuple(samples), "deleted_records": deleted}
     )

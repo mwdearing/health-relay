@@ -37,3 +37,13 @@ def test_admitted_completed_sample_closes_its_day_gap(tmp_path: Path) -> None:
         starts = _fence_starts(connection, 5)
     assert "2026-06-01T00:00:00Z" not in starts
     assert "2026-06-02T00:00:00Z" in starts
+
+
+def test_identical_replay_keeps_the_day_current(tmp_path: Path) -> None:
+    db = tmp_path / "replay.sqlite"
+    root._send(db, root._batch())
+    batch = root._batch((root._daily(7.0),), sequence=5, statistics=True)
+    root._send(db, batch)
+    assert root._total(db) == 7.0
+    root._send(db, batch)
+    assert root._total(db) == 7.0
