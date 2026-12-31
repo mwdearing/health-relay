@@ -14,9 +14,20 @@ UPLOADER = (
 
 
 def _closure() -> str:
+    """Return the quarantine closure body, from its header to the matching brace."""
     source = UPLOADER.read_text(encoding="utf-8")
-    start = source.index("quarantine: { itemID, rejection, statusCode in")
-    return source[start : start + 1200]
+    header = "quarantine: { itemID, rejection, statusCode in"
+    start = source.index(header)
+    depth = 0
+    for offset in range(start + len(header) - 1, len(source)):
+        char = source[offset]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : offset + 1]
+    raise AssertionError("quarantine closure has no closing brace")
 
 
 def test_binding_is_checked_before_quarantine() -> None:
