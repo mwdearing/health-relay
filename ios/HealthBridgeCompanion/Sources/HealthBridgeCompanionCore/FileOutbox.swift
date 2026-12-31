@@ -613,10 +613,20 @@ public final class FileOutbox {
         var projectionRepairs: [String: [ProjectionRepair]]? = nil
         var projectionHistory: [String: Date]? = nil
         var projectionCompleted: [String: [ProjectionRepair]]? = nil
+        /// Producer calendar time zone per observation sequence, kept on the phone only.
+        /// Absent entries fall back to Calendar.current.
+        var projectionCalendarZones: [UInt64: String]? = nil
 
         static var empty: SequenceManifest {
             SequenceManifest(version: directOnlyVersion, nextSequence: 1, entries: [])
         }
+    }
+
+    private static func projectionCalendar(zoneIdentifier: String?) -> Calendar {
+        guard let zoneIdentifier, let zone = TimeZone(identifier: zoneIdentifier) else { return .current }
+        var calendar = Calendar.current
+        calendar.timeZone = zone
+        return calendar
     }
 
     private struct ProjectionInterval: Codable, Equatable {
@@ -938,7 +948,7 @@ public final class FileOutbox {
     #if !HEALTH_BRIDGE_MAILBOX_QA
     public func prepareProjectionRawBatches(
         _ batches: [HealthBridgeBatchV1], order: DailyProjectionObservationOrder,
-        receiverBindingID: String, typeCode: String, fallbackStart: Date, end: Date,
+        receiverBindingID: String, typeCode rawTypeCode: String, fallbackStart: Date, end: Date,
         calendar: Calendar
     ) throws -> [HealthBridgeBatchV1] {
         stateLock.lock()
@@ -947,9 +957,11 @@ public final class FileOutbox {
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
         let source = batches.first?.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
+        // Repair keys use the canonical code, matching acknowledgeProjectionPayload.
+        let typeCode = GenericQuantityCoveragePolicy.canonicalTypeCode(for: rawTypeCode)
         let key = receiverBindingID + "\n" + source + "\n" + typeCode
-        let entry = HealthKitTypeCatalog.entry(for: typeCode)
-        let tracksDaily = typeCode == "steps" || (entry?.aggregation == .sum
+        let entry = HealthKitTypeCatalog.entry(for: rawTypeCode)
+        let tracksDaily = rawTypeCode == "steps" || (entry?.aggregation == .sum
             && entry.map { HealthKitTypeCatalog.healthType(from: $0).category == .activity } == true)
         var index = manifest.projectionIntervals ?? [:]
         var repairs = manifest.projectionRepairs ?? [:]
@@ -1070,7 +1082,8 @@ public final class FileOutbox {
 
     public func projectionRetirementsCovered(
         _ retirements: [String: Int], batch: HealthBridgeBatchV1,
-        order: DailyProjectionObservationOrder, receiverBindingID: String
+        order: DailyProjectionObservationOrder, receiverBindingID: String,
+        calendar: Calendar = .current
     ) throws -> [String: Int] {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1080,7 +1093,7 @@ public final class FileOutbox {
             guard let start = HealthBridgeUTCFormatter.date(from: batch.exportWindow.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: batch.exportWindow.endTime) else { return false }
             let samples = completedProjectionSamples(
-                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: .current
+                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: calendar
             )
             let key = receiverBindingID + "\n" + source + "\n" + type
             return !samples.isEmpty && subtractProjectionCoverage(
@@ -1135,6 +1148,9 @@ public final class FileOutbox {
             }
         }
         manifest.projectionRepairs = repairs
+        var zones = manifest.projectionCalendarZones ?? [:]
+        zones[order.sequence] = calendar.timeZone.identifier
+        manifest.projectionCalendarZones = zones
         try persistManifest(manifest)
     }
 
@@ -1155,9 +1171,12 @@ public final class FileOutbox {
                   let window = observation.statisticsWindow,
                   let start = HealthBridgeUTCFormatter.date(from: window.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: window.endTime) else { continue }
+            let observationCalendar = Self.projectionCalendar(
+                zoneIdentifier: manifest.projectionCalendarZones?[observation.sequence]
+            )
             let samples = completedProjectionSamples(
                 batch, sourceKey: cursor.sourceKey, typeCode: observation.typeCode,
-                start: start, end: end, calendar: .current
+                start: start, end: end, calendar: observationCalendar
             )
             let key = receiverBindingID + "\n" + cursor.sourceKey + "\n" + observation.typeCode
             repairs[key] = subtractProjectionCoverage(repairs[key] ?? [], samples: samples, sequence: observation.sequence)
@@ -1180,6 +1199,14 @@ public final class FileOutbox {
         manifest.projectionRepairs = repairs
         manifest.projectionHistory = history
         manifest.projectionCompleted = completed
+        // The zone is only needed to compute this acknowledgement; drop it so the
+        // manifest does not grow with every observation.
+        for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+            if let observation = try? JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)) {
+                manifest.projectionCalendarZones?[observation.sequence] = nil
+            }
+        }
+        if manifest.projectionCalendarZones?.isEmpty == true { manifest.projectionCalendarZones = nil }
         try persistManifest(manifest)
     }
     #endif
