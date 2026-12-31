@@ -1,12 +1,13 @@
 # ruff: noqa: SLF001 -- reuses the corrections fixture helpers, which are private to that module
+import sqlite3
 from pathlib import Path
 
 from health_bridge.storage import daily_projections, database
 from tests.ingest import test_daily_projection_corrections as root
 
 
-def _fence_starts(connection: object, sequence: int) -> set[str]:
-    rows = connection.execute(  # type: ignore[attr-defined]
+def _fence_starts(connection: sqlite3.Connection, sequence: int) -> set[str]:
+    rows: list[tuple[str]] = connection.execute(
         "select start_time from daily_projection_fences where sequence = ?",
         (f"{sequence:020d}",),
     ).fetchall()
