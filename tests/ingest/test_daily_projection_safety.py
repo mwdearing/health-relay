@@ -5,6 +5,7 @@ from typing import Literal, cast
 
 import pytest
 
+from health_bridge.contract.batch_v1 import HealthBridgeBatchV1, Sample
 from health_bridge.queries import get_timeseries
 from health_bridge.storage.catalog import UndeclaredReferenceError
 from health_bridge.storage.daily_projections import ProjectionObservationInvalidError
@@ -394,9 +395,12 @@ def test_observation_naming_a_record_from_an_earlier_batch_is_refused_with_reaso
 
 def _unknown_day_rows(db: Path) -> int:
     with sqlite3.connect(db) as connection:
-        row = connection.execute(
-            "select count(*) from daily_projection_records where status = 'unknown'"
-        ).fetchone()
+        row = cast(
+            "tuple[int]",
+            connection.execute(
+                "select count(*) from daily_projection_records where status = 'unknown'"
+            ).fetchone(),
+        )
     return int(row[0])
 
 
@@ -414,3 +418,44 @@ def test_tombstoned_replay_does_not_close_an_unknown_statistics_window(
         db, root.root_batch((root.raw_sample(),), sequence=3, statistics=True)
     )
     assert _unknown_day_rows(db) >= 1
+
+
+def _window_only_tombstone_batch(sample: Sample, sequence: int) -> HealthBridgeBatchV1:
+    # The statistics window is exactly the tombstoned sample's interval, so the sample
+    # is the only candidate that could close the unknown gap. Kept to record the
+    # behaviour: the raw deletion already leaves the day unknown, so closing the gap
+    # changes no row.
+    batch = root.root_batch((sample,), sequence=sequence)
+    cursor = batch.sync.cursors[0]
+    observation = cast("dict[str, object]", json.loads(cursor.cursor_value))
+    observation["raw_intervals"] = [
+        {
+            "client_record_id": sample.client_record_id,
+            "start_time": sample.start_time,
+            "end_time": sample.end_time,
+        }
+    ]
+    observation["statistics_window"] = {
+        "start_time": sample.start_time,
+        "end_time": sample.end_time,
+    }
+    new_cursor = cursor.model_copy(
+        update={"cursor_value": json.dumps(observation, sort_keys=True)}
+    )
+    return batch.model_copy(
+        update={"sync": batch.sync.model_copy(update={"cursors": (new_cursor,)})}
+    )
+
+
+def test_tombstoned_sample_alone_in_unknown_window_changes_no_stored_row(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "tombstone-only-gap.sqlite"
+    sample = root.raw_sample()
+    root.ingest_root_batch(db, root.root_batch((sample,), sequence=1))
+    root.ingest_root_batch(
+        db, root.root_batch(deleted=(root.raw_deletion(),), sequence=2)
+    )
+    before = _unknown_day_rows(db)
+    root.ingest_root_batch(db, _window_only_tombstone_batch(sample, sequence=3))
+    assert _unknown_day_rows(db) == before

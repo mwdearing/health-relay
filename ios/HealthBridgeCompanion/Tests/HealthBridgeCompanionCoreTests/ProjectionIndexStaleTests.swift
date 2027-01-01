@@ -109,4 +109,52 @@ final class ProjectionIndexStaleTests: XCTestCase {
         _ = try fixture.outbox.enqueueSequence(fixture.payloads, receiverIdentity: fixture.receiver)
         XCTAssertEqual(try fixture.outbox.pendingItems().count, fixture.payloads.count)
     }
+    // A statistics window noted for an order whose enqueue then fails must still need repair.
+    // The note writes repair intervals only; it never marks coverage, so a failed enqueue must not leave the window covered.
+    func testFailedEnqueueKeepsStatisticsWindowForRepair() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let receiver = "synthetic-receiver"
+        let type = "basal_energy"
+        let sourceKey = HealthBridgeAppleHealthSource.phone.sourceKey
+        let dayA = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayAEnd = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: dayA))
+        let dayB = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: dayAEnd))
+        let dayBEnd = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: dayB))
+
+        // Prepare a payload for order A. Then note an empty statistics window for a later order.
+        // The note changes the index, so the enqueue for A is stale.
+        let batchA = try makeBatch(dayStart: dayA, dayEnd: dayAEnd, value: 1, type: type)
+        let orderA = try outbox.reserveDailyProjectionObservation()
+        let preparedA = try outbox.prepareProjectionRawBatches(
+            [batchA], order: orderA, receiverBindingID: receiver, typeCode: type,
+            fallbackStart: dayA, end: dayAEnd, calendar: calendar
+        )
+        let payloadsA = try preparedA.batches.map { try JSONEncoder().encode($0) }
+
+        let orderW = try outbox.reserveDailyProjectionObservation()
+        let emptyWindow = HealthBridgeBatchV1(
+            generatedAt: batchA.generatedAt, exportWindow: batchA.exportWindow,
+            sources: batchA.sources, healthTypes: batchA.healthTypes,
+            samples: [], workouts: [], sleepSessions: [], deletedRecords: [], sync: batchA.sync
+        )
+        try outbox.noteProjectionStatisticsWindow(
+            batch: emptyWindow, order: orderW, receiverBindingID: receiver,
+            typeCodes: [type], start: dayA, end: dayBEnd, calendar: calendar
+        )
+
+        XCTAssertThrowsError(try outbox.enqueueSequence(
+            payloadsA, receiverIdentity: receiver, projectionIndexUpdate: preparedA.indexUpdate
+        )) { error in
+            XCTAssertEqual(error as? FileOutbox.ProjectionIndexError, .staleIndex)
+        }
+        XCTAssertEqual(try outbox.pendingItems().count, 0)
+        // The window still needs repair: a repair start exists for the type.
+        XCTAssertNotNil(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: sourceKey, typeCodes: [type]
+        ))
+    }
 }
