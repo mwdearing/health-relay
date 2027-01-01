@@ -19,11 +19,24 @@ public enum HealthCatchUpCoverage {
         "catchup.\(typeCode)"
     }
 
+    /// Types whose days are projected by a separate observation path on main: steps, and the
+    /// daily activity aggregates. Catch-up skips them until that path is routed, so they are
+    /// never planned and no coverage is recorded for them. Otherwise a later follow-up would
+    /// treat those days as already done.
+    public static let projectionPathTypeCodes: Set<String> = ["steps"]
+        .union(HealthBridgeBackgroundSync.dailyActivityTypeCodes)
+
+    /// The types catch-up may plan. Everything else is dropped before any cursor is read.
+    public static func catchUpTypeCodes(_ typeCodes: [String]) -> [String] {
+        typeCodes.filter { !projectionPathTypeCodes.contains($0) }
+    }
+
     /// Types split by window size, matching the normal foreground sync: high-volume types use
     /// 1-day windows, everything else 7-day windows.
     public static func windowGroups(
         typeCodes: [String]
     ) -> [(typeCodes: [String], maxDaysPerChunk: Int)] {
+        let typeCodes = catchUpTypeCodes(typeCodes)
         let highVolume = typeCodes.filter {
             GenericQuantityCoveragePolicy.highVolumeTypeCodes.contains($0)
         }
@@ -60,7 +73,7 @@ public enum HealthCatchUpCoverage {
         cursorValue: (String) throws -> String?
     ) rethrows -> [String: Date] {
         var coverage: [String: Date] = [:]
-        for typeCode in typeCodes {
+        for typeCode in catchUpTypeCodes(typeCodes) {
             let raw = try cursorValue(cursorKind(for: typeCode))
             if let date = decode(raw) {
                 coverage[typeCode] = date
@@ -79,7 +92,7 @@ public enum HealthCatchUpCoverage {
         calendar: Calendar = HealthCatchUpPlanner.utcCalendar()
     ) -> [HealthCatchUpChunk] {
         HealthCatchUpPlanner.plan(
-            typeCodes: typeCodes,
+            typeCodes: catchUpTypeCodes(typeCodes),
             historyDepth: historyDepth,
             coveredFrom: coveredFrom,
             now: now,

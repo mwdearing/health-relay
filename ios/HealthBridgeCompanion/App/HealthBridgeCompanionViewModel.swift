@@ -6596,7 +6596,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     forTypeCodes: enabledHealthPermissionTypeCodes
                 )
             ).availableEntries.map(\.typeCode)
-            for typeCode in typeCodes {
+            for typeCode in HealthCatchUpCoverage.catchUpTypeCodes(typeCodes) {
                 try? cursorStore.saveCursorValue(
                     HealthCatchUpCoverage.clearedValue,
                     receiverBindingID: progressScope.receiverBindingID,

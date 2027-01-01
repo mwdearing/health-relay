@@ -63,6 +63,33 @@ final class HealthCatchUpCoverageTests: XCTestCase {
         )
     }
 
+    func testStepsAndDailyActivityTypesAreNeverPlanned() {
+        let chunks = HealthCatchUpCoverage.nextChunks(
+            typeCodes: ["steps", "energy", "distance_walking_running"],
+            historyDepth: .allAvailable,
+            coveredFrom: [:],
+            now: day("2026-12-23"),
+            calendar: calendar
+        )
+        XCTAssertTrue(chunks.isEmpty)
+        let groups = HealthCatchUpCoverage.windowGroups(
+            typeCodes: ["steps", "energy", "heart_rate"]
+        )
+        XCTAssertEqual(groups.flatMap(\.typeCodes), ["heart_rate"])
+    }
+
+    func testSkippedTypesAreNeverReadFromTheCursorStore() throws {
+        var requestedKinds: [String] = []
+        _ = try HealthCatchUpCoverage.coveredFrom(
+            typeCodes: ["steps", "energy", "heart_rate"],
+            cursorValue: { kind in
+                requestedKinds.append(kind)
+                return nil
+            }
+        )
+        XCTAssertEqual(requestedKinds, ["catchup.heart_rate"])
+    }
+
     func testClearedValueDecodesToNoCoverage() {
         XCTAssertNil(HealthCatchUpCoverage.decode(HealthCatchUpCoverage.clearedValue))
     }
