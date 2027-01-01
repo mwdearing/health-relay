@@ -52,6 +52,7 @@ class ReceiverServer(Protocol):
         on_listening: Callable[[str, int], None],
         max_connections_per_client: int,
         pairing_redeem_attempts: int,
+        trust_forwarded_for: bool,
     ) -> None: ...
 
 
@@ -67,6 +68,7 @@ class ReceiverStartOptions:
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
     max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT
     pairing_redeem_attempts: int = PAIRING_REDEEM_LIMIT
+    trust_forwarded_for: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +156,7 @@ def run_receiver_start(
             on_listening=announce,
             max_connections_per_client=options.max_connections_per_client,
             pairing_redeem_attempts=options.pairing_redeem_attempts,
+            trust_forwarded_for=options.trust_forwarded_for,
         )
     except ReceiverBindError as exc:
         typer.echo(str(exc), err=True)
