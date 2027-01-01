@@ -307,13 +307,14 @@ def _has_newer_fence(
     )
 
 
-def _fence(
+def _fence(  # noqa: PLR0913 - the optional candidate list lets callers reuse one load.
     connection: sqlite3.Connection,
     key: tuple[int, str, str],
     observation: Observation | None,
     intervals: tuple[tuple[str, str], ...],
     *,
     unknown: bool = False,
+    candidates: list[Record] | None = None,
 ) -> None:
     owner, code, fingerprint = key
     scope = (owner, code)
@@ -357,18 +358,19 @@ def _fence(
                 uncertain,
             ),
         )
-    single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
-    candidates = (
-        _records(
-            connection,
-            owner,
-            code=code,
-            daily=True,
-            overlapping=(single_start, single_end),
+    if candidates is None:
+        single_start, single_end = bounds[0] if len(bounds) == 1 else (None, None)
+        candidates = (
+            _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(single_start, single_end),
+            )
+            if single_start is not None and single_end is not None
+            else _records(connection, owner, code=code, daily=True)
         )
-        if single_start is not None and single_end is not None
-        else _records(connection, owner, code=code, daily=True)
-    )
     for record in candidates:
         # Cheap, pure skips first: the fence query below only runs for records that
         # could change. Reordering skips changes no result, it only avoids the query.
@@ -444,18 +446,40 @@ def _completed_sample(sample: Sample, window: TimeWindow) -> bool:
     )
 
 
-def _without_interval(
-    gaps: list[tuple[str, str]], sample: Sample
+def _without_intervals(
+    gaps: list[tuple[str, str]], samples: Sequence[Sample]
 ) -> list[tuple[str, str]]:
+    """Same gaps as removing each sample in turn, in one pass over sorted spans.
+
+    Zero-length samples are skipped: the per-sample rule splits a gap at a point
+    without removing any time, and such samples are refused before this point.
+    """
+    spans = sorted(
+        (sample.start_time, sample.end_time)
+        for sample in samples
+        if sample.start_time < sample.end_time
+    )
+    merged: list[tuple[str, str]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
     remaining: list[tuple[str, str]] = []
-    for start, end in gaps:
-        if not _overlaps(start, end, sample.start_time, sample.end_time):
-            remaining.append((start, end))
-            continue
-        if start < sample.start_time:
-            remaining.append((start, sample.start_time))
-        if sample.end_time < end:
-            remaining.append((sample.end_time, end))
+    first = 0
+    for gap_start, gap_end in gaps:
+        while first < len(merged) and merged[first][1] <= gap_start:
+            first += 1
+        position = gap_start
+        for start, end in merged[first:]:
+            if start >= gap_end:
+                break
+            if start > position:
+                remaining.append((position, start))
+            position = max(position, end)
+        if position < gap_end:
+            remaining.append((position, gap_end))
     return remaining
 
 
@@ -470,36 +494,38 @@ def _unknown_windows(
             continue
         owner = source_id(connection, source)
         _ = _comparable(connection, owner, code, observation)
-        gaps = [(window.start_time, window.end_time)]
         # Only admitted samples may close a gap. A refused stale or out-of-order
         # sample must not hide an unknown window.
-        for sample in admitted_samples:
-            if (
-                sample.source_key != source
-                or canonical_sample_type_code(sample.type_code) != code
-                or not is_projection(sample)
-                or not _completed_sample(sample, window)
-            ):
-                continue
-            gaps = _without_interval(gaps, sample)
+        closing = [
+            sample
+            for sample in admitted_samples
+            if sample.source_key == source
+            and canonical_sample_type_code(sample.type_code) == code
+            and is_projection(sample)
+            and _completed_sample(sample, window)
+        ]
+        gaps = _without_intervals([(window.start_time, window.end_time)], closing)
         for start, end in gaps:
             fingerprint = hashlib.sha256(
                 (observation.model_dump_json() + start + end).encode()
             ).hexdigest()
+            # One SQL load per gap, shared by the fence pass and the unknown pass.
+            records = _records(
+                connection,
+                owner,
+                code=code,
+                daily=True,
+                overlapping=(start, end),
+            )
             _fence(
                 connection,
                 (owner, code, fingerprint),
                 observation,
                 ((start, end),),
                 unknown=True,
+                candidates=records,
             )
-            for record in _records(
-                connection,
-                owner,
-                code=code,
-                daily=True,
-                overlapping=(start, end),
-            ):
+            for record in records:
                 if not _overlaps(record.start_time, record.end_time, start, end):
                     continue
                 if not (

@@ -494,6 +494,11 @@ public struct DailyProjectionObservationOrder: Codable, Equatable, Sendable {
     public let sequence: UInt64
 }
 
+/// A daily projection observation was issued under a namespace that no longer matches the outbox (a clear completed).
+public enum DailyProjectionObservationGenerationError: Error, Equatable {
+    case stale
+}
+
 public enum FileOutboxCursorCheckpointError: Error, Equatable {
     case pendingCommit
     case checkpointMismatch
@@ -997,6 +1002,9 @@ public final class FileOutbox {
         stateLock.lock()
         defer { stateLock.unlock() }
         var manifest = try reconciledManifest()
+        guard manifest.observationNamespace == order.namespace else {
+            throw DailyProjectionObservationGenerationError.stale
+        }
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
         let source = batches.first?.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
@@ -1161,6 +1169,9 @@ public final class FileOutbox {
         let last = calendar.startOfDay(for: end)
         guard start < last else { return }
         var manifest = try reconciledManifest()
+        guard manifest.observationNamespace == order.namespace else {
+            throw DailyProjectionObservationGenerationError.stale
+        }
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
         var repairs = manifest.projectionRepairs ?? [:]
