@@ -140,9 +140,10 @@ def _database_at_016(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     assert ids[: len(ids) - len(PORTED)][-1] == FORK_LAST_BEFORE_PORT
     with monkeypatch.context() as hooks:
         hooks.setattr(database_module, "MIGRATION_IDS", ids[: len(ids) - len(PORTED)])
-        # Seed the pre-port fixture without the projection preparation step:
-        # production ingest always runs initialize_database first, so this
-        # path only exists here.
+        # Seed the pre-port fixture without the projection preparation step.
+        # Assumption: prepare_batch needs the ported tables, and ingest_batch
+        # runs initialize_database before it. test_ingest_migrates_before_preparing_projections
+        # guards that ordering, so this seam cannot hide a real failure.
         hooks.setattr(records_module, "prepare_batch", _identity_prepare_batch)
         return initialized_fixture_db(tmp_path)
 
@@ -324,3 +325,13 @@ def test_uv_raw_aggregation_backfill_relabels_only_raw_sum_uv_rows(
     for untouched in ("uv-raw-minmax", "uv-daily", "uv-no-kind", "other-type"):
         assert METADATA_ADAPTER.validate_json(stored[untouched]) == cases[untouched][1]
     assert stored["uv-not-json"] == "not json"
+
+
+def test_ingest_migrates_before_preparing_projections(tmp_path: Path) -> None:
+    # A fresh database has no ported tables. Ingesting a daily projection must
+    # migrate first, so prepare_batch never sees a pre-port schema.
+    from tests.ingest import test_daily_projection_corrections as root
+
+    path = tmp_path / "fresh.sqlite"
+    root._send(path, root._batch((root._daily(6.0),), sequence=1, statistics=True))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    assert root._total(path) == 6.0  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
