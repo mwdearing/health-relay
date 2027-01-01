@@ -41,7 +41,7 @@ def _string_end(source: str, index: int) -> int:
 
 
 def _masked(source: str) -> str:
-    """Return source with comments and string literals blanked, same length and offsets."""
+    """Blank comments and string literals; length and offsets stay the same."""
     out = list(source)
     index = 0
     while index < len(source):
