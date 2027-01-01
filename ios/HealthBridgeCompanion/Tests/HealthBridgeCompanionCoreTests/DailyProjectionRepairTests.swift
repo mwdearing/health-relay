@@ -4,11 +4,11 @@ import XCTest
 
 // Strict: the wrapped assertions must fail. If the zero-sum behavior starts to work, the test
 // fails and the wrapper must be removed, so a fixed zero path can never hide behind it.
-private let strictFailure: XCTExpectedFailure.Options = {
+private func strictFailureOptions() -> XCTExpectedFailure.Options {
     let options = XCTExpectedFailure.Options()
     options.isStrict = true
     return options
-}()
+}
 
 final class DailyProjectionRepairTests: XCTestCase {
     // Acknowledgement must record a day as completed under the producer's zone. A later
@@ -173,7 +173,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testOnlyACKedCompletedZeroBecomesKnownNotBlankIncompleteOpenOrUnacceptedDays() throws {
-        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailure)
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         for mode in ["zero", "blank", "incomplete", "open", "unaccepted"] {
             let fixture = try Fixture()
             defer { fixture.remove() }
@@ -224,7 +224,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testIncompleteOrOpenReplacementCannotRetireMissingCompletedDayBeforeRealNewZeroACK() throws {
-        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailure)
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.accept(fixture.queue([(fixture.a, 6), (fixture.b, 6)]))
