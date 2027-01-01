@@ -494,6 +494,11 @@ public struct DailyProjectionObservationOrder: Codable, Equatable, Sendable {
     public let sequence: UInt64
 }
 
+/// A daily projection observation was issued under a namespace that no longer matches the outbox (a clear completed).
+public enum DailyProjectionObservationGenerationError: Error, Equatable {
+    case stale
+}
+
 public enum FileOutboxCursorCheckpointError: Error, Equatable {
     case pendingCommit
     case checkpointMismatch
@@ -646,6 +651,33 @@ public final class FileOutbox {
     public struct ProjectionIndexUpdate: Codable, Equatable {
         let intervals: [String: ProjectionInterval]
         let repairs: [String: [ProjectionRepair]]
+        /// Digest of the index that prepare read. Commit refuses the update if the stored
+        /// index has changed since, so a prepare/enqueue pair cannot overwrite a newer index.
+        /// Nil for updates journaled before this field existed: no check is made for them.
+        let baseDigest: String?
+
+        init(intervals: [String: ProjectionInterval], repairs: [String: [ProjectionRepair]], baseDigest: String?) {
+            self.intervals = intervals
+            self.repairs = repairs
+            self.baseDigest = baseDigest
+        }
+    }
+
+    public enum ProjectionIndexError: Error, Equatable {
+        case staleIndex
+    }
+
+    static func projectionIndexDigest(
+        intervals: [String: ProjectionInterval], repairs: [String: [ProjectionRepair]]
+    ) throws -> String {
+        struct Snapshot: Encodable {
+            let intervals: [String: ProjectionInterval]
+            let repairs: [String: [ProjectionRepair]]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(Snapshot(intervals: intervals, repairs: repairs))
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     public struct ProjectionRawBatches {
@@ -970,6 +1002,9 @@ public final class FileOutbox {
         stateLock.lock()
         defer { stateLock.unlock() }
         var manifest = try reconciledManifest()
+        guard manifest.observationNamespace == order.namespace else {
+            throw DailyProjectionObservationGenerationError.stale
+        }
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
         let source = batches.first?.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
@@ -979,6 +1014,9 @@ public final class FileOutbox {
         let entry = HealthKitTypeCatalog.entry(for: rawTypeCode)
         let tracksDaily = rawTypeCode == "steps" || (entry?.aggregation == .sum
             && entry.map { HealthKitTypeCatalog.healthType(from: $0).category == .activity } == true)
+        let baseDigest = try Self.projectionIndexDigest(
+            intervals: manifest.projectionIntervals ?? [:], repairs: manifest.projectionRepairs ?? [:]
+        )
         var index = manifest.projectionIntervals ?? [:]
         var repairs = manifest.projectionRepairs ?? [:]
         var evidence: [String: DailyProjectionObservation.RawInterval] = [:]
@@ -1024,7 +1062,7 @@ public final class FileOutbox {
             }
         }
         // Not persisted here. enqueueSequence commits this update with the payloads.
-        let update = ProjectionIndexUpdate(intervals: index, repairs: repairs)
+        let update = ProjectionIndexUpdate(intervals: index, repairs: repairs, baseDigest: baseDigest)
         let stamped = try batches.enumerated().map { index, batch in
             let ids = Set(batch.samples.map(\.clientRecordID) + batch.deletedRecords.map(\.clientRecordID))
             return try DailyProjectionObservation(
@@ -1131,6 +1169,9 @@ public final class FileOutbox {
         let last = calendar.startOfDay(for: end)
         guard start < last else { return }
         var manifest = try reconciledManifest()
+        guard manifest.observationNamespace == order.namespace else {
+            throw DailyProjectionObservationGenerationError.stale
+        }
         guard order.sequence > 0, manifest.observationNamespace == order.namespace,
               order.sequence < manifest.nextSequence else { throw SequenceError.invalidManifest }
         var repairs = manifest.projectionRepairs ?? [:]
@@ -1177,7 +1218,8 @@ public final class FileOutbox {
     private func acknowledgeProjectionPayload(itemID: String, receiverBindingID: String) throws {
         let url = finalPayloadURL(for: itemID)
         guard fileManager.fileExists(atPath: url.path) else { return }
-        let bytes = try Data(contentsOf: url)
+        // An unreadable final payload must not block retirement. The day stays in repairs, so it is repaired, never shown complete.
+        guard let bytes = try? Data(contentsOf: url) else { return }
         guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: bytes),
               batch.sync.cursors.contains(where: { $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) }) else { return }
         var manifest = try loadManifest() ?? .empty
@@ -1192,9 +1234,10 @@ public final class FileOutbox {
                   let window = observation.statisticsWindow,
                   let start = HealthBridgeUTCFormatter.date(from: window.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: window.endTime) else { continue }
-            let observationCalendar = Self.projectionCalendar(
-                zoneIdentifier: manifest.projectionCalendarZones?[observation.sequence]
-            )
+            // Without the producer zone, the device zone may differ. Leave the repair pending instead of completing days in the wrong zone.
+            guard let zoneIdentifier = manifest.projectionCalendarZones?[observation.sequence],
+                  TimeZone(identifier: zoneIdentifier) != nil else { continue }
+            let observationCalendar = Self.projectionCalendar(zoneIdentifier: zoneIdentifier)
             let samples = completedProjectionSamples(
                 batch, sourceKey: cursor.sourceKey, typeCode: observation.typeCode,
                 start: start, end: end, calendar: observationCalendar
@@ -2563,6 +2606,17 @@ public final class FileOutbox {
             throw SequenceError.invalidManifest
         }
         var manifest = try reconciledManifest()
+        #if !HEALTH_BRIDGE_MAILBOX_QA
+        try requireObservationNamespaceCurrent(payloads, manifest: manifest)
+        #endif
+        // Checked before anything is staged or journaled. A check at commit would leave the
+        // journaled transaction behind, and every later replay would fail on it again.
+        if let base = projectionIndexUpdate?.baseDigest {
+            let current = try Self.projectionIndexDigest(
+                intervals: manifest.projectionIntervals ?? [:], repairs: manifest.projectionRepairs ?? [:]
+            )
+            guard current == base else { throw ProjectionIndexError.staleIndex }
+        }
         var transactions = try loadEnqueueTransactions()
         guard pendingGenerationRetirements.allSatisfy({
             !$0.key.isEmpty && $0.value > 0
@@ -2914,6 +2968,29 @@ public final class FileOutbox {
         try Self.applySensitiveFileAttributes(to: sequenceURL, fileManager: fileManager)
         return manifest
     }
+
+    #if !HEALTH_BRIDGE_MAILBOX_QA
+    /// Refuses a payload whose daily projection observation was issued under a namespace the outbox no longer holds.
+    /// Called under stateLock from prepareEnqueueTransaction, so the check and the manifest write are atomic.
+    /// Needed at enqueue: prepareProjectionRawBatches checks the namespace only when the order is reserved, so a clear
+    /// between reserve and enqueue would otherwise enqueue stale observations. Not compiled in the QA target.
+    private func requireObservationNamespaceCurrent(_ payloads: [Data], manifest: SequenceManifest) throws {
+        let marker = Data("daily_projection_observation:".utf8)
+        let decoder = JSONDecoder()
+        for payload in payloads where payload.range(of: marker) != nil {
+            // Fail closed: a payload that carries the observation marker must decode, or it is refused.
+            let batch = try decoder.decode(HealthBridgeBatchV1.self, from: payload)
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                let observation = try decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                )
+                guard let current = manifest.observationNamespace, observation.namespace == current else {
+                    throw DailyProjectionObservationGenerationError.stale
+                }
+            }
+        }
+    }
+    #endif
 
     private func persistManifest(_ manifest: SequenceManifest) throws {
         try Self.validate(manifest)
