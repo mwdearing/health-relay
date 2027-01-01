@@ -2,7 +2,7 @@ import Foundation
 
 /// One bounded read the app should make to fill older history for a type.
 /// The window is half-open: [start, end).
-public struct HealthCatchUpChunk: Equatable, Sendable {
+public struct HealthCatchUpChunk: Codable, Equatable, Sendable {
     public let typeCode: String
     public let start: Date
     public let end: Date

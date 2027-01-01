@@ -1,0 +1,107 @@
+import Foundation
+
+/// Coverage for missed-days catch-up, kept in the sync cursor store.
+///
+/// Each type has one cursor kind, `catchup.<typeCode>`. Its value is the earliest instant
+/// the receiver has accepted. The value is saved as a checkpoint on the queued item, so it
+/// moves only when the outbox sees the receiver accept that batch, and a restart between
+/// queueing and acceptance keeps the link. Nothing else stores coverage.
+public enum HealthCatchUpCoverage {
+    /// How far back catch-up looks. `allAvailable` has no bound in the planner, so this is
+    /// the floor. It is a product choice; change it here only.
+    public static let lookbackYears = 2
+
+    /// Stored value that means "no coverage". `decode` returns nil for it, so the planner
+    /// starts again from now.
+    public static let clearedValue = ""
+
+    public static func cursorKind(for typeCode: String) -> String {
+        "catchup.\(typeCode)"
+    }
+
+    /// Types split by window size, matching the normal foreground sync: high-volume types use
+    /// 1-day windows, everything else 7-day windows.
+    public static func windowGroups(
+        typeCodes: [String]
+    ) -> [(typeCodes: [String], maxDaysPerChunk: Int)] {
+        let highVolume = typeCodes.filter {
+            GenericQuantityCoveragePolicy.highVolumeTypeCodes.contains($0)
+        }
+        let standard = typeCodes.filter {
+            !GenericQuantityCoveragePolicy.highVolumeTypeCodes.contains($0)
+        }
+        return [
+            (highVolume, GenericQuantityCoveragePolicy.highVolumeMaximumForegroundWindowDays),
+            (standard, 7),
+        ].filter { !$0.0.isEmpty }
+    }
+
+    public static func encode(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    public static func decode(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
+
+    public static func lookbackFloor(now: Date, calendar: Calendar = HealthCatchUpPlanner.utcCalendar()) -> Date {
+        calendar.date(byAdding: .year, value: -lookbackYears, to: now)
+            ?? now.addingTimeInterval(-TimeInterval(lookbackYears) * 365 * 86_400)
+    }
+
+    /// Coverage per type, read back from the cursor store. `cursorValue` looks up one cursor kind.
+    public static func coveredFrom(
+        typeCodes: [String],
+        cursorValue: (String) throws -> String?
+    ) rethrows -> [String: Date] {
+        var coverage: [String: Date] = [:]
+        for typeCode in typeCodes {
+            let raw = try cursorValue(cursorKind(for: typeCode))
+            if let date = decode(raw) {
+                coverage[typeCode] = date
+            }
+        }
+        return coverage
+    }
+
+    public static func nextChunks(
+        typeCodes: [String],
+        historyDepth: HealthHistoryDepth,
+        coveredFrom: [String: Date],
+        now: Date,
+        maxDaysPerChunk: Int = 7,
+        maxChunksPerRun: Int = 1,
+        calendar: Calendar = HealthCatchUpPlanner.utcCalendar()
+    ) -> [HealthCatchUpChunk] {
+        HealthCatchUpPlanner.plan(
+            typeCodes: typeCodes,
+            historyDepth: historyDepth,
+            coveredFrom: coveredFrom,
+            now: now,
+            floor: historyDepth == .allAvailable ? lookbackFloor(now: now, calendar: calendar) : .distantPast,
+            maxDaysPerChunk: maxDaysPerChunk,
+            maxChunksPerRun: maxChunksPerRun,
+            calendar: calendar
+        )
+    }
+
+    /// The checkpoint saved with a chunk's queued batch. Accepting the batch sets coverage
+    /// to the chunk's start.
+    public static func checkpoint(
+        for chunk: HealthCatchUpChunk,
+        receiverIdentity: String,
+        sourceKey: String
+    ) -> FileOutboxCursorCheckpoint {
+        FileOutboxCursorCheckpoint(
+            receiverIdentity: receiverIdentity,
+            sourceKey: sourceKey,
+            cursorKind: cursorKind(for: chunk.typeCode),
+            cursorValue: encode(chunk.start)
+        )
+    }
+}

@@ -1034,6 +1034,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         let selected = HealthHistoryDepthPresentation.historyDepth(forOptionID: optionID)
         healthHistoryDepthStore.saveHistoryDepth(selected)
         healthHistoryDepth = healthHistoryDepthStore.historyDepth
+        clearMissedDaysCoverage()
         statusIsError = false
         statusMessage = "Saved Apple Health history window: \(HealthHistoryDepthPresentation.summary(selected: healthHistoryDepth))"
     }
@@ -4499,6 +4500,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             )
             let authorizer = HealthStoreAuthorizer()
             try await authorizer.requestReadAuthorization(typeCodes: requestedTypeCodes)
+            clearMissedDaysCoverage()
             healthPermissionNotice = "Apple Health permission request completed for \(requestedTypeCodes.count) supported types currently available on this iPhone. Only data you allow in Apple Health can sync. Change individual access in Health > profile picture > Privacy > Apps > HealthRelay."
             healthPermissionRequestStore.recordCompletedRequest(
                 runtimeTypeCodes: requestedTypeCodes
@@ -6336,6 +6338,16 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 return
             }
 
+            if mode == .foreground {
+                await runMissedDaysCatchUpStepIfIdle(
+                    typeCodes: selectedTypeCodes,
+                    historyDepth: selectedHistoryDepth,
+                    url: url,
+                    progressScope: progressScope,
+                    cursorStore: cursorStore
+                )
+            }
+
             statusIsError = false
             let metricList = Array(Set(completedTypeCodes)).sorted().joined(separator: ", ")
             let chunkDescription = totalBatchCount > completedTypeCodes.count
@@ -6364,6 +6376,119 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         )
         statusIsError = true
         statusMessage = "HealthKit is not available on this platform."
+        #endif
+    }
+
+    /// One bounded missed-days chunk per foreground run, after normal sync, and only while the
+    /// outbox is empty. Coverage moves only when the receiver accepts the chunk's batch (the
+    /// checkpoint saved with it). Best effort: any failure is dropped here, and normal sync has
+    /// already finished, so the next run retries.
+    private func runMissedDaysCatchUpStepIfIdle(
+        typeCodes: [String],
+        historyDepth: HealthHistoryDepth,
+        url: URL,
+        progressScope: ReceiverSyncProgressScope,
+        cursorStore: FileSyncCursorStore
+    ) async {
+        #if canImport(HealthKit)
+            guard pendingOutboxCount == 0, !Task.isCancelled else { return }
+            do {
+                try requireCurrentReceiverSyncProgressScope(progressScope)
+                let now = Date()
+                let sourceKey = HealthBridgeAppleHealthSource.phone.sourceKey
+                let receiverIdentity = progressScope.receiverBindingID
+                let coverage = try HealthCatchUpCoverage.coveredFrom(typeCodes: typeCodes) { kind in
+                    try cursorStore.cursorValue(
+                        receiverBindingID: receiverIdentity,
+                        sourceKey: sourceKey,
+                        cursorKind: kind
+                    )
+                }
+                var nextChunk: HealthCatchUpChunk?
+                for group in HealthCatchUpCoverage.windowGroups(typeCodes: typeCodes) {
+                    nextChunk = HealthCatchUpCoverage.nextChunks(
+                        typeCodes: group.typeCodes,
+                        historyDepth: historyDepth,
+                        coveredFrom: coverage,
+                        now: now,
+                        maxDaysPerChunk: group.maxDaysPerChunk,
+                        maxChunksPerRun: 1
+                    ).first
+                    if nextChunk != nil { break }
+                }
+                guard let chunk = nextChunk else { return }
+
+                let summaries = try await HealthKitGenericQuantityReader().readQuantitySamples(
+                    typeCodes: [chunk.typeCode],
+                    start: chunk.start,
+                    end: chunk.end
+                )
+                let changes = HealthKitAnchoredQuantityChanges(
+                    typeCode: chunk.typeCode,
+                    samples: summaries,
+                    deletedSamples: [],
+                    anchorCursorValue: "",
+                    windowStart: chunk.start,
+                    windowEnd: chunk.end
+                )
+                let batches = GenericQuantitySyncBatchFactory.makeAnchoredQuantityBatches(
+                    changes: changes,
+                    generatedAt: now,
+                    includeAnchorCursor: false,
+                    cursorKind: HealthCatchUpCoverage.cursorKind(for: chunk.typeCode)
+                ).filter(ForegroundSyncUploadPolicy.shouldUpload)
+
+                guard !batches.isEmpty else {
+                    // Nothing to accept in this window, so there is no checkpoint to wait for.
+                    // Record coverage directly so the planner moves on.
+                    try cursorStore.saveCursorValue(
+                        HealthCatchUpCoverage.encode(chunk.start),
+                        receiverBindingID: receiverIdentity,
+                        sourceKey: sourceKey,
+                        cursorKind: HealthCatchUpCoverage.cursorKind(for: chunk.typeCode)
+                    )
+                    return
+                }
+
+                let payloads = try batches.map { try encoder.encode($0) }
+                let checkpoint = HealthCatchUpCoverage.checkpoint(
+                    for: chunk,
+                    receiverIdentity: receiverIdentity,
+                    sourceKey: sourceKey
+                )
+                try requireCurrentReceiverSyncProgressScope(progressScope)
+                _ = try await uploadPayloadsWithOutbox(
+                    payloads,
+                    to: url,
+                    cursorCheckpoint: checkpoint,
+                    executionMode: .foreground
+                )
+            } catch {
+                // Best effort: normal sync already finished. The next run retries.
+            }
+        #endif
+    }
+
+    /// Forgets missed-days coverage for this receiver, so the planner looks again from now.
+    /// Called when Health read access is requested again or the history window changes. Empty
+    /// windows recorded while access was off are otherwise skipped for good.
+    private func clearMissedDaysCoverage() {
+        #if canImport(HealthKit)
+            guard let captured = try? captureReceiverSyncProgressScope() else { return }
+            let (cursorStore, progressScope) = captured
+            let typeCodes = GenericQuantityCoveragePolicy.coveragePlan(
+                availableTypeCodes: HealthKitReadTypeCatalog.availableTypeCodes(
+                    forTypeCodes: enabledHealthPermissionTypeCodes
+                )
+            ).availableEntries.map(\.typeCode)
+            for typeCode in typeCodes {
+                try? cursorStore.saveCursorValue(
+                    HealthCatchUpCoverage.clearedValue,
+                    receiverBindingID: progressScope.receiverBindingID,
+                    sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
+                    cursorKind: HealthCatchUpCoverage.cursorKind(for: typeCode)
+                )
+            }
         #endif
     }
 
