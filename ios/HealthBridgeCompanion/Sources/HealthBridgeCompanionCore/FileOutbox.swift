@@ -2976,7 +2976,8 @@ public final class FileOutbox {
         let marker = Data("daily_projection_observation:".utf8)
         let decoder = JSONDecoder()
         for payload in payloads where payload.range(of: marker) != nil {
-            guard let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            // Fail closed: a payload that carries the observation marker must decode, or it is refused.
+            let batch = try decoder.decode(HealthBridgeBatchV1.self, from: payload)
             for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
                 let observation = try decoder.decode(
                     DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
