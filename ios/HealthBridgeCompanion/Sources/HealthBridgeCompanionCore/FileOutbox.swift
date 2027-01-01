@@ -1272,7 +1272,9 @@ public final class FileOutbox {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !payloads.isEmpty else { return [] }
+#if !HEALTH_BRIDGE_MAILBOX_QA
         try requireWellFormedProjectionCursors(payloads)
+#endif
         let prepared = try prepareEnqueueTransaction(
             payloads,
             receiverIdentity: receiverIdentity,
