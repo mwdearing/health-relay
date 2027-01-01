@@ -1218,7 +1218,8 @@ public final class FileOutbox {
     private func acknowledgeProjectionPayload(itemID: String, receiverBindingID: String) throws {
         let url = finalPayloadURL(for: itemID)
         guard fileManager.fileExists(atPath: url.path) else { return }
-        let bytes = try Data(contentsOf: url)
+        // An unreadable final payload must not block retirement. The day stays in repairs, so it is repaired, never shown complete.
+        guard let bytes = try? Data(contentsOf: url) else { return }
         guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: bytes),
               batch.sync.cursors.contains(where: { $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) }) else { return }
         var manifest = try loadManifest() ?? .empty

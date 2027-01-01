@@ -4873,7 +4873,8 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 }
             }
             let now = Date()
-            let calendar = Calendar.current
+            // Steps projection windows use the UTC day, like the daily path, so the repair window matches the sync calendar.
+            let calendar = utcCalendar()
             let end = now
             let startOfToday = calendar.startOfDay(for: now)
             let fallbackDays = executionMode.cursorlessFallbackDays ?? 14
