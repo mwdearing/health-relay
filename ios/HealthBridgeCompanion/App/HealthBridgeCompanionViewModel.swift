@@ -4803,6 +4803,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             statusIsError = false
             statusMessage = "Sync stopped because Health data was cleared during the sync. The next sync starts fresh."
             return .noPayload
+        } catch FileOutbox.ProjectionIndexError.staleIndex {
+            // Another sync committed the daily index between this sync's prepare and enqueue. Nothing is written;
+            // the next sync prepares against the current index.
+            statusIsError = false
+            statusMessage = "Sync paused because another sync updated daily totals. The next sync will retry."
+            return .noPayload
         } catch {
             noteBackgroundAutomaticSyncFailure(
                 stage: failureStage,
