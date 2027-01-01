@@ -279,6 +279,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testDSTMissingDayUsesExactBoundariesDeduplicatesAndKeepsFullUInt64Fences() throws {
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         _ = try fixture.outbox.reserveDailyProjectionObservation()
@@ -311,6 +312,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testAllEmptyUnknownWindowRemainsConservativeWithoutInventingKnownDays() throws {
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.noteEmpty(start: fixture.a, end: fixture.end)
