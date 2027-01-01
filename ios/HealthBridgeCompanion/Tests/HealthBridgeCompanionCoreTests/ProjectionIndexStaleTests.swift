@@ -63,4 +63,50 @@ final class ProjectionIndexStaleTests: XCTestCase {
         }
         XCTAssertEqual(try outbox.pendingItems().count, pendingBefore)
     }
+    // An observation reserved before the outbox's sequence state was reset must not enqueue afterwards.
+    // The reset is simulated by removing the sequence manifest and reopening, which leaves no namespace.
+    // The control runs the same steps without the reset and must enqueue.
+    private func observationFixture(
+        directory: URL
+    ) throws -> (outbox: FileOutbox, payloads: [Data], receiver: String) {
+        let outbox = try FileOutbox(directory: directory)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let receiver = "synthetic-receiver"
+        let type = "basal_energy"
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayEnd = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: day))
+        let batch = try makeBatch(dayStart: day, dayEnd: dayEnd, value: 1, type: type)
+        let order = try outbox.reserveDailyProjectionObservation()
+        let prepared = try outbox.prepareProjectionRawBatches(
+            [batch], order: order, receiverBindingID: receiver, typeCode: type,
+            fallbackStart: day, end: dayEnd, calendar: calendar
+        )
+        let payloads = try prepared.batches.map { try JSONEncoder().encode($0) }
+        return (outbox, payloads, receiver)
+    }
+
+    func testEnqueueRefusesObservationReservedBeforeOutboxReset() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = try observationFixture(directory: directory)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(".fifo-sequence"))
+        let reopened = try FileOutbox(directory: directory)
+
+        XCTAssertThrowsError(try reopened.enqueueSequence(
+            fixture.payloads, receiverIdentity: fixture.receiver
+        )) { error in
+            XCTAssertEqual(error as? DailyProjectionObservationGenerationError, .stale)
+        }
+        XCTAssertEqual(try reopened.pendingItems().count, 0)
+    }
+
+    func testEnqueueAcceptsObservationReservedInSameOutbox() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = try observationFixture(directory: directory)
+
+        _ = try fixture.outbox.enqueueSequence(fixture.payloads, receiverIdentity: fixture.receiver)
+        XCTAssertEqual(try fixture.outbox.pendingItems().count, fixture.payloads.count)
+    }
 }

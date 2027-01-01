@@ -2604,6 +2604,9 @@ public final class FileOutbox {
             throw SequenceError.invalidManifest
         }
         var manifest = try reconciledManifest()
+        #if !HEALTH_BRIDGE_MAILBOX_QA
+        try requireObservationNamespaceCurrent(payloads, manifest: manifest)
+        #endif
         // Checked before anything is staged or journaled. A check at commit would leave the
         // journaled transaction behind, and every later replay would fail on it again.
         if let base = projectionIndexUpdate?.baseDigest {
@@ -2963,6 +2966,28 @@ public final class FileOutbox {
         try Self.applySensitiveFileAttributes(to: sequenceURL, fileManager: fileManager)
         return manifest
     }
+
+    #if !HEALTH_BRIDGE_MAILBOX_QA
+    /// Refuses a payload whose daily projection observation was issued under a namespace the outbox no longer holds.
+    /// Called under stateLock from prepareEnqueueTransaction, so the check and the manifest write are atomic.
+    /// Needed at enqueue: prepareProjectionRawBatches checks the namespace only when the order is reserved, so a clear
+    /// between reserve and enqueue would otherwise enqueue stale observations. Not compiled in the QA target.
+    private func requireObservationNamespaceCurrent(_ payloads: [Data], manifest: SequenceManifest) throws {
+        let marker = Data("daily_projection_observation:".utf8)
+        let decoder = JSONDecoder()
+        for payload in payloads where payload.range(of: marker) != nil {
+            guard let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                let observation = try decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                )
+                guard let current = manifest.observationNamespace, observation.namespace == current else {
+                    throw DailyProjectionObservationGenerationError.stale
+                }
+            }
+        }
+    }
+    #endif
 
     private func persistManifest(_ manifest: SequenceManifest) throws {
         try Self.validate(manifest)
