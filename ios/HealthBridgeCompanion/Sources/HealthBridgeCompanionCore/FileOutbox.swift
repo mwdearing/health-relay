@@ -411,6 +411,12 @@ enum FileOutboxEnvelopeFinalizationBoundary: CaseIterable, Equatable {
     case manifestBound
 }
 
+/// Internal crash-point seam for enqueue. Production uses the no-op default.
+enum FileOutboxEnqueueBoundary: Equatable {
+    /// The enqueue journal is durable on disk, but nothing has been committed yet.
+    case journalPersisted
+}
+
 enum FileOutboxCommittedFinalizationBoundary: CaseIterable, Equatable {
     case statePersisted
     case payloadRetired
@@ -1308,6 +1314,8 @@ public final class FileOutbox {
         return item
     }
 
+    var enqueueBoundaryHook: (FileOutboxEnqueueBoundary) throws -> Void = { _ in }
+
     public func enqueueSequence(
         _ payloads: [Data],
         receiverIdentity: String,
@@ -1331,6 +1339,7 @@ public final class FileOutbox {
             stagedPayloadCount: payloads.count,
             projectionIndexUpdate: projectionIndexUpdate
         )
+        try enqueueBoundaryHook(.journalPersisted)
         let items = try commitEnqueueTransaction(
             prepared.transaction,
             manifest: prepared.manifest

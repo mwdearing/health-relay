@@ -140,4 +140,54 @@ final class ProjectionZonePruneTests: XCTestCase {
         try relaunched.markUploaded(queued.item)
         XCTAssertEqual(try storedZoneSequences(directory), [])
     }
+    func testPendingEnqueueJournalKeepsEveryZoneAcrossRestart() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let calendar = try utcCalendar()
+        let earlier = try enqueueProjectionItem(outbox, calendar: calendar)
+
+        // Crash after the enqueue journal is durable but before commit: the second window's
+        // zone is stored, and its journal stays pending on disk.
+        outbox.enqueueBoundaryHook = { boundary in
+            if boundary == .journalPersisted { throw SyntheticCrash.afterJournal }
+        }
+        let dayStart = Date(timeIntervalSince1970: 0)
+        let dayEnd = Date(timeIntervalSince1970: 86_400)
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: 2, isComplete: true,
+            timeZoneIdentifier: "UTC"
+        )
+        let base = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            aggregates: [aggregate], typeCodes: [type], windowStart: dayStart,
+            windowEnd: dayEnd, generatedAt: dayEnd
+        ))
+        let order = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: base, order: order, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: dayEnd, calendar: calendar
+        )
+        let observed = try DailyProjectionObservation(
+            order: order, typeCode: type, statisticsWindow: base.exportWindow
+        ).appending(to: base)
+        XCTAssertThrowsError(try outbox.enqueueSequence(
+            [try JSONEncoder().encode(observed)], receiverIdentity: receiver, pendingGenerationRetirements: [:]
+        ))
+        outbox.enqueueBoundaryHook = { _ in }
+
+        // Retiring the committed item triggers a prune while the journal is still pending.
+        try outbox.markUploaded(earlier.item)
+        XCTAssertEqual(try storedZoneSequences(directory).count, 2)
+        XCTAssertTrue(try storedZoneSequences(directory).contains(earlier.sequence))
+        XCTAssertTrue(try storedZoneSequences(directory).contains(order.sequence))
+
+        // Restart: the journal is recovered, and the pending zone stays while its payload is live.
+        let relaunched = try FileOutbox(directory: directory)
+        XCTAssertTrue(try storedZoneSequences(directory).contains(order.sequence))
+        XCTAssertFalse(try relaunched.pendingItems().isEmpty)
+    }
+}
+
+private enum SyntheticCrash: Error {
+    case afterJournal
 }
