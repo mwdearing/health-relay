@@ -4714,7 +4714,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             #if HEALTH_BRIDGE_MAILBOX_QA
             // QA builds keep main's behaviour: pre-projection batches, no observation cursor.
             let preparedBatches = chunks
-            let projectionIndexUpdate: ProjectionIndexUpdate? = nil
+            let projectionIndexUpdate: FileOutbox.ProjectionIndexUpdate? = nil
             #else
             let prepared = try outbox.prepareProjectionRawBatches(
                 chunks, order: observationOrder, receiverBindingID: receiverBindingID,
@@ -4724,7 +4724,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 end: now, calendar: utcCalendar()
             )
             let preparedBatches = prepared.batches
-            let projectionIndexUpdate: ProjectionIndexUpdate? = prepared.indexUpdate
+            let projectionIndexUpdate: FileOutbox.ProjectionIndexUpdate? = prepared.indexUpdate
             #endif
             // One prepared batch per chunk; anything else would drop samples silently.
             guard preparedBatches.count == chunks.count else {
@@ -6507,7 +6507,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         executionMode: HealthBridgeSyncExecutionMode = .foreground,
         pendingGenerationRetirements: [String: Int] = [:],
         stepsRawAndDailyCoverage: Bool? = nil,
-        projectionIndexUpdate: ProjectionIndexUpdate? = nil
+        projectionIndexUpdate: FileOutbox.ProjectionIndexUpdate? = nil
     ) async throws -> PayloadDelivery {
         guard !hasPendingPairing, !Task.isCancelled else {
             throw CancellationError()
@@ -6606,7 +6606,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         cursorCheckpoint: FileOutboxCursorCheckpoint?,
         pendingGenerationRetirements: [String: Int],
         stepsRawAndDailyCoverage: Bool? = nil,
-        projectionIndexUpdate: ProjectionIndexUpdate? = nil
+        projectionIndexUpdate: FileOutbox.ProjectionIndexUpdate? = nil
     ) throws {
         guard terminalPayloadActionAdmissionIsOpen, !Task.isCancelled else {
             throw CancellationError()
