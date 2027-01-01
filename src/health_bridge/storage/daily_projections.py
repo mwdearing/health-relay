@@ -580,6 +580,21 @@ def _admit(
     )
 
 
+def _is_tombstoned(connection: sqlite3.Connection, sample: Sample) -> bool:
+    owner = source_id(connection, sample.source_key)
+    return any(
+        record_is_tombstoned(
+            connection,
+            source_id_value=owner,
+            record_family="sample",
+            client_record_id=identity,
+        )
+        for identity in compatible_deleted_sample_client_record_ids(
+            sample.client_record_id
+        )
+    )
+
+
 def _sample(
     connection: sqlite3.Connection, sample: Sample, observation: Observation | None
 ) -> bool:
@@ -773,7 +788,10 @@ def prepare_batch(
             ),
         ):
             samples.append(sample)
-            gap_closers.append(sample)
+            # A tombstoned sample is kept only to remove legacy rows. It is not stored,
+            # so it is no evidence of coverage and must not close an unknown gap.
+            if not _is_tombstoned(connection, sample):
+                gap_closers.append(sample)
         elif _seen(
             connection,
             source_id(connection, sample.source_key),

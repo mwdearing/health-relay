@@ -390,3 +390,27 @@ def test_observation_naming_a_record_from_an_earlier_batch_is_refused_with_reaso
         ProjectionObservationInvalidError, match="no matching sample or deletion"
     ):
         root.ingest_root_batch(db, observed)
+
+
+def _unknown_day_rows(db: Path) -> int:
+    with sqlite3.connect(db) as connection:
+        row = connection.execute(
+            "select count(*) from daily_projection_records where status = 'unknown'"
+        ).fetchone()
+    return int(row[0])
+
+
+def test_tombstoned_replay_does_not_close_an_unknown_statistics_window(
+    tmp_path: Path,
+) -> None:
+    # A deleted sample is not stored, so its interval is not evidence of coverage.
+    # Replaying it inside a statistics window must leave the window unknown.
+    db = tmp_path / "tombstone-gap.sqlite"
+    root.ingest_root_batch(db, root.root_batch((root.raw_sample(),), sequence=1))
+    root.ingest_root_batch(
+        db, root.root_batch(deleted=(root.raw_deletion(),), sequence=2)
+    )
+    root.ingest_root_batch(
+        db, root.root_batch((root.raw_sample(),), sequence=3, statistics=True)
+    )
+    assert _unknown_day_rows(db) >= 1
