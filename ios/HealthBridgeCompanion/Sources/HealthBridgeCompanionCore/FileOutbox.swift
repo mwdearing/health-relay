@@ -1821,7 +1821,47 @@ public final class FileOutbox {
         if fileManager.fileExists(atPath: item.fileURL.path) {
             try fileManager.removeItem(at: item.fileURL)
         }
+        // A failed prune only keeps zones longer, so it must not fail the upload.
+        try? pruneProjectionCalendarZones()
         _ = try reconciledManifest()
+    }
+
+    /// Drops producer calendar zones that no live payload can still acknowledge.
+    /// Fails safe: a pending enqueue, any envelope artifact, or any unreadable or
+    /// unrecognised payload keeps every zone.
+    private func pruneProjectionCalendarZones() throws {
+        guard let current = try loadManifest(),
+              let zones = current.projectionCalendarZones, !zones.isEmpty else { return }
+        guard try loadEnqueueTransactions().isEmpty else { return }
+        let entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let hasEnvelopeState = entries.contains { url in
+            ["hbe", "hbe-staged"].contains(url.pathExtension)
+                || url.lastPathComponent == Self.mailboxEnvelopeIntentFilename
+        }
+        guard !hasEnvelopeState else { return }
+        var payloadURLs = entries.filter { ["json", "staged"].contains($0.pathExtension) }
+        if fileManager.fileExists(atPath: quarantineDirectory.path) {
+            payloadURLs += try fileManager
+                .contentsOfDirectory(at: quarantineDirectory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+        }
+        let decoder = JSONDecoder()
+        var live = Set<UInt64>()
+        for url in payloadURLs {
+            guard let bytes = try? Data(contentsOf: url),
+                  let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: bytes) else { return }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                guard let observation = try? decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                ) else { return }
+                live.insert(observation.sequence)
+            }
+        }
+        let kept = zones.filter { live.contains($0.key) }
+        guard kept.count != zones.count else { return }
+        var pruned = current
+        pruned.projectionCalendarZones = kept
+        try persistManifest(pruned)
     }
 
     private func requireDirectRetirementAllowed(itemID: String) throws {
