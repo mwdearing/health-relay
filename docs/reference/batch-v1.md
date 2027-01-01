@@ -96,8 +96,10 @@ including zero, can revalidate their days. Empty statistics report an unknown qu
 window and never establish a readable baseline, zero or completed obligation.
 Incomparable namespaces cannot win by arrival. No namespace reset is implicit.
 
-Read-only daily results keep last-known totals in `daily_activity_totals`. This is
-the fork's semantics (open product choice, see PR 281). Retained statistics and
+Read-only daily results keep last-known totals in `daily_activity_totals` when a day's
+total is uncertain. This is the chosen behaviour: the receiver keeps showing the last
+known number rather than hiding it. Readers tell it apart from a current total with
+`projection_status`; `daily_activity_totals` carries the number only. Retained statistics and
 timeseries expose receiver-owned `projection_status` as `current`, `last_known` or
 `unknown`; raw-only points use `null`. Client metadata
 cannot set this field. `sample_totals` remain observed sums and can overlap daily
