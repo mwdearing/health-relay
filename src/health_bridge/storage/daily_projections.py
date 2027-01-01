@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import sqlite3
+from collections.abc import Sequence
 from typing import ClassVar, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -459,8 +460,8 @@ def _without_interval(
 
 def _unknown_windows(
     connection: sqlite3.Connection,
-    batch: HealthBridgeBatchV1,
     observations: dict[tuple[str, str], Observation],
+    admitted_samples: Sequence[Sample],
 ) -> None:
     for (source, code), observation in observations.items():
         window = observation.statistics_window
@@ -469,7 +470,9 @@ def _unknown_windows(
         owner = source_id(connection, source)
         _ = _comparable(connection, owner, code, observation)
         gaps = [(window.start_time, window.end_time)]
-        for sample in batch.samples:
+        # Only admitted samples may close a gap. A refused stale or out-of-order
+        # sample must not hide an unknown window.
+        for sample in admitted_samples:
             if (
                 sample.source_key != source
                 or canonical_sample_type_code(sample.type_code) != code
@@ -725,6 +728,7 @@ def prepare_batch(
             connection, source_id(connection, source), code, observation.namespace
         )
     samples: list[Sample] = []
+    gap_closers: list[Sample] = []
     for incoming in sorted(batch.samples, key=is_projection):
         sample = incoming.model_copy(
             update={
@@ -742,6 +746,15 @@ def prepare_batch(
             ),
         ):
             samples.append(sample)
+            gap_closers.append(sample)
+        elif _seen(
+            connection,
+            source_id(connection, sample.source_key),
+            _fingerprint(sample),
+        ):
+            # An exact replay of an already-applied sample still closes its gap.
+            # A stale refusal (not seen before) does not.
+            gap_closers.append(sample)
     deletions = (
         item.model_copy(
             update={
@@ -757,7 +770,7 @@ def prepare_batch(
     deleted = tuple(
         item for item in deletions if _delete(connection, item, observations)
     )
-    _unknown_windows(connection, batch, observations)
+    _unknown_windows(connection, observations, gap_closers)
     return batch.model_copy(
         update={"samples": tuple(samples), "deleted_records": deleted}
     )
