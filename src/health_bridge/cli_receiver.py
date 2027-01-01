@@ -959,6 +959,7 @@ def _resolved_or_absolute(path: Path) -> Path:
 
 @receiver_app.command("create-pairing")
 def create_pairing(  # noqa: PLR0913 - Typer exposes CLI branches/options.
+    *,
     db: Annotated[
         Path,
         typer.Option("--db", help="User-owned SQLite database path."),
@@ -1360,6 +1361,7 @@ def intake_reactivate_producer(
 
 @receiver_app.command("intake-create-token")
 def intake_create_token(  # noqa: PLR0913 -- Typer exposes independent token options.
+    *,
     db: Annotated[
         Path,
         typer.Option("--db", help="User-owned SQLite database path."),
@@ -1627,6 +1629,7 @@ def _discard_pending_intake_token_or_warn(db: Path, token_prefix: str) -> None:
 
 @receiver_app.command("intake-setup")
 def intake_setup(  # noqa: PLR0913 -- Typer exposes independent setup options.
+    *,
     db: Annotated[
         Path,
         typer.Option("--db", help="User-owned SQLite database path."),
@@ -2731,6 +2734,7 @@ def _revoked_producer_or_unavailable(
 
 @receiver_app.command("start")
 def start(  # noqa: PLR0913 -- Typer exposes independent receiver options.
+    *,
     db: Annotated[
         Path | None,
         typer.Option("--db", help="User-owned SQLite database path."),

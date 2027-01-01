@@ -114,6 +114,7 @@ def projection_metadata(metadata: dict[str, str]) -> bool:
 def _records(  # noqa: PLR0913 - one optional filter per selector keeps call sites explicit.
     connection: sqlite3.Connection,
     owner: int,
+    *,
     code: str = "",
     identity: str = "",
     daily: bool = False,
