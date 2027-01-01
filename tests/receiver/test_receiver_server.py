@@ -60,8 +60,10 @@ def test_receiver_holds_lifecycle_lock_while_idle(
             batch_rate_limit_count: int = 120,
             max_connections_per_client: int = 8,
             pairing_redeem_attempts: int = 5,
+            trust_forwarded_for: bool = False,
         ) -> None:
             del host, port
+            assert trust_forwarded_for is False
             assert max_connections_per_client == 8
             assert pairing_redeem_attempts == 5
             assert mailbox_key_store is None

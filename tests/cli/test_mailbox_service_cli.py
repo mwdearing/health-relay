@@ -444,9 +444,10 @@ def test_receiver_start_loads_owned_service_config_into_supported_runtime(
         on_listening: object,
         max_connections_per_client: int,
         pairing_redeem_attempts: int,
+        trust_forwarded_for: bool,
     ) -> None:
         del mailbox_key_store, mailbox_connection_store, on_listening
-        del max_connections_per_client, pairing_redeem_attempts
+        del max_connections_per_client, pairing_redeem_attempts, trust_forwarded_for
         captured.update(
             db_path=db_path,
             host=host,

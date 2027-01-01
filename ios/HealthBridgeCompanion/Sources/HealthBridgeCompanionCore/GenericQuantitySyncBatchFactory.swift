@@ -35,7 +35,11 @@ public struct DailyProjectionObservation: Codable, Equatable, Sendable {
         self.statisticsWindow = statisticsWindow
     }
 
-    public func appending(to batch: HealthBridgeBatchV1) throws -> HealthBridgeBatchV1 {
+    /// `carriesOrdinaryCursors` is true only for the last chunk of a projection, so the
+    /// ordinary checkpoint cursors advance once, when every sibling chunk is finished.
+    public func appending(
+        to batch: HealthBridgeBatchV1, carriesOrdinaryCursors: Bool = true
+    ) throws -> HealthBridgeBatchV1 {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let cursor = HealthBridgeSyncCursor(
@@ -50,7 +54,7 @@ public struct DailyProjectionObservation: Codable, Equatable, Sendable {
             workouts: batch.workouts, sleepSessions: batch.sleepSessions, deletedRecords: batch.deletedRecords,
             sync: HealthBridgeSyncContext(syncWindow: batch.sync.syncWindow,
                 cursors: batch.sync.cursors.filter {
-                    statisticsWindow == nil || !batch.samples.isEmpty || $0.cursorKind.hasPrefix(Self.cursorPrefix)
+                    carriesOrdinaryCursors || $0.cursorKind.hasPrefix(Self.cursorPrefix)
                 } + [cursor])
         )
     }

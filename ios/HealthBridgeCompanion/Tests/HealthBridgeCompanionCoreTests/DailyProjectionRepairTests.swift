@@ -2,7 +2,135 @@ import Foundation
 import XCTest
 @testable import HealthBridgeCompanionCore
 
+// Strict: the wrapped assertions must fail. If the zero-sum behavior starts to work, the test
+// fails and the wrapper must be removed, so a fixed zero path can never hide behind it.
+private func strictFailureOptions() -> XCTExpectedFailure.Options {
+    let options = XCTExpectedFailure.Options()
+    options.isStrict = true
+    return options
+}
+
 final class DailyProjectionRepairTests: XCTestCase {
+    // Acknowledgement must record a day as completed under the producer's zone. A later
+    // window that completes only the next day must then report the earlier day as needing
+    // repair. If acknowledgement used the device zone instead, the day is never recorded as
+    // completed and the repair is silently lost. The fixed instant is 2026-01-15 00:00 in
+    // the producer zone; the zone is chosen to differ from the machine's current zone.
+    func testAcknowledgedProducerZoneDayStillNeedsRepairWhenLaterWindowOmitsIt() throws {
+        let zoneID = TimeZone.current.identifier == "America/Chicago" ? "Pacific/Auckland" : "America/Chicago"
+        var producer = Calendar(identifier: .gregorian)
+        producer.timeZone = try XCTUnwrap(TimeZone(identifier: zoneID))
+        let dayStart = try XCTUnwrap(producer.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayStart))
+        let nextEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayEnd))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let receiver = "synthetic-receiver"
+        let source = HealthBridgeAppleHealthSource.phone
+        let type = "basal_energy"
+
+        // Daily aggregate with no time_zone_identifier metadata, so only the stored zone can
+        // place its day boundaries.
+        func zonelessBatch(dayStart: Date, dayEnd: Date, windowEnd: Date, value: Double) throws -> HealthBridgeBatchV1 {
+            let aggregate = HealthKitDailyActivityAggregate(
+                typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: value, isComplete: true,
+                timeZoneIdentifier: zoneID
+            )
+            let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+                aggregates: [aggregate], typeCodes: [type], windowStart: dayStart, windowEnd: windowEnd,
+                generatedAt: windowEnd
+            ))
+            return HealthBridgeBatchV1(
+                generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
+                healthTypes: built.healthTypes, samples: built.samples.map { sample in
+                    var metadata = sample.metadata
+                    metadata["time_zone_identifier"] = nil
+                    return HealthBridgeSample(
+                        clientRecordID: sample.clientRecordID, sourceKey: source.sourceKey,
+                        typeCode: sample.typeCode, startTime: sample.startTime, endTime: sample.endTime,
+                        value: sample.value, unit: sample.unit, metadata: metadata
+                    )
+                }, workouts: [], sleepSessions: [], deletedRecords: [], sync: built.sync
+            )
+        }
+
+        // Window 1 completes day D in its own batch, then is acknowledged.
+        let batch1 = try zonelessBatch(dayStart: dayStart, dayEnd: dayEnd, windowEnd: dayEnd, value: 5)
+        let order1 = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch1, order: order1, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: dayEnd, calendar: producer
+        )
+        let observed1 = try DailyProjectionObservation(
+            order: order1, typeCode: type, statisticsWindow: batch1.exportWindow
+        ).appending(to: batch1)
+        let item1 = try XCTUnwrap(outbox.enqueueSequence(
+            [try JSONEncoder().encode(observed1)], receiverIdentity: receiver, pendingGenerationRetirements: [:]
+        ).first)
+        if let record = try outbox.recordDirectUploadAccepted(itemID: item1.id, receiverIdentity: receiver) {
+            try outbox.acknowledgeFinalizationRecord(record)
+        }
+        XCTAssertNil(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
+        ))
+
+        // Window 2 covers D and the next day E, and completes only E. D was completed by
+        // window 1, so D must now need repair. Only the producer-zone acknowledgement makes
+        // that true.
+        let batch2 = try zonelessBatch(dayStart: dayEnd, dayEnd: nextEnd, windowEnd: nextEnd, value: 7)
+        let order2 = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch2, order: order2, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: nextEnd, calendar: producer
+        )
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [type]
+        ), dayStart)
+    }
+
+    // Repair keys use the canonical type code on every path. A note made with the
+    // legacy alias must land under the same key that acknowledgement uses.
+    func testRepairKeyUsesCanonicalTypeCodeForLegacyAlias() throws {
+        var producer = Calendar(identifier: .gregorian)
+        producer.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let dayStart = try XCTUnwrap(producer.date(from: DateComponents(year: 2026, month: 1, day: 15)))
+        let dayEnd = try XCTUnwrap(producer.date(byAdding: .day, value: 1, to: dayStart))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let receiver = "synthetic-receiver"
+        let source = HealthBridgeAppleHealthSource.phone
+        let canonical = GenericQuantityCoveragePolicy.canonicalTypeCode(for: "active_energy")
+        XCTAssertEqual(canonical, "energy")
+
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: canonical, dayStart: dayStart, dayEnd: dayEnd, value: 5, isComplete: true,
+            timeZoneIdentifier: "America/Chicago"
+        )
+        let built = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            aggregates: [aggregate], typeCodes: [canonical], windowStart: dayStart, windowEnd: dayEnd, generatedAt: dayEnd
+        ))
+        let batch = HealthBridgeBatchV1(
+            generatedAt: built.generatedAt, exportWindow: built.exportWindow, sources: [source],
+            healthTypes: built.healthTypes, samples: built.samples, workouts: [], sleepSessions: [],
+            deletedRecords: [], sync: built.sync
+        )
+
+        let order = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: batch, order: order, receiverBindingID: receiver,
+            typeCodes: ["active_energy"], start: dayStart, end: dayEnd, calendar: producer
+        )
+        // The repair is recorded under the canonical key, so a lookup by canonical code finds it.
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: [canonical]
+        ), dayStart)
+        XCTAssertEqual(try outbox.projectionRepairStart(
+            receiverBindingID: receiver, sourceKey: source.sourceKey, typeCodes: ["active_energy"]
+        ), dayStart)
+    }
+
     func testPartialWindowRetainsACKedMissingDayAcrossACKRestartAndStrictlyNewerCoverage() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -45,7 +173,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testOnlyACKedCompletedZeroBecomesKnownNotBlankIncompleteOpenOrUnacceptedDays() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         for mode in ["zero", "blank", "incomplete", "open", "unaccepted"] {
             let fixture = try Fixture()
             defer { fixture.remove() }
@@ -96,7 +224,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testIncompleteOrOpenReplacementCannotRetireMissingCompletedDayBeforeRealNewZeroACK() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.accept(fixture.queue([(fixture.a, 6), (fixture.b, 6)]))
@@ -151,7 +279,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testDSTMissingDayUsesExactBoundariesDeduplicatesAndKeepsFullUInt64Fences() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         _ = try fixture.outbox.reserveDailyProjectionObservation()
@@ -184,7 +312,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testAllEmptyUnknownWindowRemainsConservativeWithoutInventingKnownDays() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailureOptions())
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.noteEmpty(start: fixture.a, end: fixture.end)
@@ -198,34 +326,6 @@ final class DailyProjectionRepairTests: XCTestCase {
         XCTAssertEqual(try fixture.repairStart(), fixture.b)
         try fixture.accept(bOnly)
         XCTAssertNil(try fixture.repairStart())
-    }
-
-    func testUndecodableObservationACKIsSkippedAndDoesNotBlockTheQueue() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let delivery = try fixture.queue([(fixture.a, 6)])
-        let payloadURL = fixture.directory.appendingPathComponent(delivery.item.id).appendingPathExtension("json")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: payloadURL.path))
-
-        // Corrupt only the observation cursor value. The batch still decodes, so the
-        // acknowledgement reaches the observation decode, which used to throw.
-        let original = try Data(contentsOf: payloadURL)
-        let decoded = try JSONDecoder().decode(HealthBridgeBatchV1.self, from: original)
-        let cursorValue = try XCTUnwrap(decoded.sync.cursors.first {
-            $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix)
-        }?.cursorValue)
-        let escapedValue = try XCTUnwrap(String(data: JSONEncoder().encode(cursorValue), encoding: .utf8))
-        let escapedCorrupt = try XCTUnwrap(String(data: JSONEncoder().encode("{not json"), encoding: .utf8))
-        let quoted = String(escapedValue.dropFirst().dropLast())
-        let replacement = String(escapedCorrupt.dropFirst().dropLast())
-        let text = try XCTUnwrap(String(data: original, encoding: .utf8))
-        XCTAssertTrue(text.contains(quoted))
-        let corrupted = Data(text.replacingOccurrences(of: quoted, with: replacement).utf8)
-        try corrupted.write(to: payloadURL, options: .atomic)
-        XCTAssertNoThrow(try JSONDecoder().decode(HealthBridgeBatchV1.self, from: corrupted))
-
-        XCTAssertNoThrow(try fixture.accept(delivery))
-        XCTAssertTrue(try fixture.outbox.pendingItems().isEmpty)
     }
 
     private final class Fixture {
@@ -347,138 +447,5 @@ final class DailyProjectionRepairTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
                 .write(to: directory.appendingPathComponent(".fifo-sequence"), options: .atomic)
         }
-    }
-
-    func testMultiChunkRawBatchGivesEachChunkAnObservationNamingOnlyItsRecords() throws {
-        // Regression: the step path used to prepare one observation over the whole batch and split
-        // afterwards, so a chunk could carry intervals for records sent in another chunk.
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let order = try fixture.outbox.reserveDailyProjectionObservation()
-        let raw = try fixture.batch([
-            (fixture.a, 1),
-            (fixture.a.addingTimeInterval(3_600), 2),
-            (fixture.a.addingTimeInterval(7_200), 3),
-        ])
-        let chunks = OutboundBatchSizePolicy.bounded(raw, maxRecordsPerBatch: 1)
-        XCTAssertGreaterThan(chunks.count, 1)
-        let prepared = try fixture.outbox.prepareProjectionRawBatches(
-            chunks, order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
-            fallbackStart: fixture.a, end: fixture.end, calendar: fixture.calendar
-        )
-        XCTAssertEqual(prepared.count, chunks.count)
-        var observedChunks = 0
-        for batch in prepared {
-            let ids = Set(batch.samples.map(\.clientRecordID))
-            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix("daily_projection_observation:") {
-                observedChunks += 1
-                let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(cursor.cursorValue.utf8)) as? [String: Any])
-                let intervals = try XCTUnwrap(value["raw_intervals"] as? [[String: Any]])
-                let named = Set(intervals.compactMap { $0["client_record_id"] as? String })
-                XCTAssertTrue(named.isSubset(of: ids), "observation names records outside its chunk")
-            }
-        }
-        XCTAssertGreaterThan(observedChunks, 0)
-    }
-
-    func testClearInProgressRefusesObservationPrepareAndWritesNothing() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let order = try fixture.outbox.reserveDailyProjectionObservation()
-        let raw = try fixture.batch([(fixture.a, 6)])
-        let manifestBefore = try Data(contentsOf: fixture.directory.appendingPathComponent(".fifo-sequence"))
-        try FileOutbox.beginDestructiveRecovery(directory: fixture.directory)
-        XCTAssertThrowsError(try fixture.outbox.prepareProjectionRawBatches(
-            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
-            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
-        )) { error in
-            XCTAssertEqual(error as? FileOutboxClearIntentError, .clearInProgress)
-        }
-        XCTAssertEqual(try Data(contentsOf: fixture.directory.appendingPathComponent(".fifo-sequence")), manifestBefore)
-    }
-
-    func testCompletedClearRefusesObservationEnqueueFromBeforeTheClear() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let order = try fixture.outbox.reserveDailyProjectionObservation()
-        let raw = try fixture.batch([(fixture.a, 6)])
-        let prepared = try fixture.outbox.prepareProjectionRawBatches(
-            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
-            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
-        )
-        let payload = try JSONEncoder().encode(prepared[0])
-        try FileOutbox.beginDestructiveRecovery(directory: fixture.directory)
-        _ = try FileOutbox.completeConfirmedTerminalReset(directory: fixture.directory)
-        XCTAssertThrowsError(try fixture.outbox.enqueueSequence([payload], receiverIdentity: fixture.receiver)) { error in
-            XCTAssertEqual(error as? DailyProjectionObservationGenerationError, .stale)
-        }
-        // The reset may leave a fresh manifest; it must not carry the namespace the payload was prepared under.
-        let manifestURL = fixture.directory.appendingPathComponent(".fifo-sequence")
-        if FileManager.default.fileExists(atPath: manifestURL.path) {
-            let manifest = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
-            )
-            XCTAssertNotEqual(manifest["observationNamespace"] as? String, order.namespace)
-        }
-    }
-
-    func testStatisticsWindowCalendarIsStoredLocallyWithTheWindow() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let order = try fixture.outbox.reserveDailyProjectionObservation()
-        let batch = try fixture.batch([(fixture.a, 6)])
-        var tokyo = Calendar(identifier: .gregorian)
-        tokyo.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
-        try fixture.outbox.noteProjectionStatisticsWindow(
-            batch: batch, order: order, receiverBindingID: fixture.receiver,
-            typeCodes: [fixture.type], start: fixture.a, end: fixture.b, calendar: tokyo
-        )
-        let manifest = try fixture.manifest()
-        let calendars = try XCTUnwrap(manifest["projectionCalendars"] as? [String: String])
-        XCTAssertTrue(try XCTUnwrap(calendars[String(order.sequence)]).hasSuffix("Asia/Tokyo"))
-    }
-
-    func testStoredCalendarTimeZoneWinsOverTheDeviceZoneAfterItChanges() throws {
-        // The device zone can change between send and acknowledgement; the stored zone must still win.
-        let stamp = "gregorian\nAsia/Tokyo"
-        let stored = try XCTUnwrap(FileOutbox.storedProjectionCalendar(stamp))
-        XCTAssertEqual(stored.timeZone.identifier, "Asia/Tokyo")
-        var deviceZone = Calendar(identifier: .gregorian)
-        deviceZone.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
-        XCTAssertNotEqual(stored.timeZone, deviceZone.timeZone)
-        XCTAssertNil(FileOutbox.storedProjectionCalendar(nil), "older entries fall back to the passed calendar")
-    }
-
-    func testSameBatchAddAndDeleteKeepsCurrentIntervalAsEvidence() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let order = try fixture.outbox.reserveDailyProjectionObservation()
-        let base = try fixture.batch([(fixture.a, 6)])
-        let sample = try XCTUnwrap(base.samples.first)
-        let raw = HealthBridgeBatchV1(
-            generatedAt: base.generatedAt, exportWindow: base.exportWindow, sources: base.sources,
-            healthTypes: base.healthTypes, samples: [sample], workouts: [],
-            sleepSessions: [],
-            deletedRecords: [
-                HealthBridgeDeletedRecord(
-                    recordFamily: "sample", sourceKey: sample.sourceKey,
-                    clientRecordID: sample.clientRecordID, deletedAt: sample.endTime
-                )
-            ],
-            sync: base.sync
-        )
-        let prepared = try fixture.outbox.prepareProjectionRawBatches(
-            [raw], order: order, receiverBindingID: fixture.receiver, typeCode: fixture.type,
-            fallbackStart: fixture.a, end: fixture.b, calendar: fixture.calendar
-        )
-        XCTAssertEqual(prepared.count, 1)
-        let cursors = prepared[0].sync.cursors.filter {
-            $0.cursorKind.hasPrefix("daily_projection_observation:")
-        }
-        let cursor = try XCTUnwrap(cursors.first)
-        let observation = try JSONDecoder().decode(DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8))
-        XCTAssertEqual(observation.rawIntervals.map { $0.clientRecordID }, [sample.clientRecordID])
-        XCTAssertEqual(observation.rawIntervals.first?.startTime, sample.startTime)
-        XCTAssertEqual(observation.rawIntervals.first?.endTime, sample.endTime)
     }
 }

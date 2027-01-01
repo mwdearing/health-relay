@@ -73,9 +73,10 @@ Samples represent scalar or interval observations. Required identity fields are
 and `unit`. Ingest uses source plus client record identity for idempotent
 storage.
 
-Completed daily projections accept an explicit finite zero from a HealthKit
-statistics sum and reuse the same day/type record identity as a positive total.
-Negative, nonfinite, incomplete, and unselected aggregates are not published.
+The phone does not send zero daily totals: the live HealthKit reader drops zero sums
+until the zero-sum reader decision (issue #304) lands. The receiver accepts an explicit
+finite zero total when one arrives and reuses the same day/type identity as a positive
+total. Negative, nonfinite, incomplete, and unselected aggregates are not published.
 A missing sum or an empty, permission-ambiguous query emits neither a zero nor
 a derived-record tombstone. A raw-sample tombstone removes only its raw identity.
 
