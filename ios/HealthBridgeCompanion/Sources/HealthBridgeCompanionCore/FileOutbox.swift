@@ -2593,6 +2593,14 @@ public final class FileOutbox {
             throw SequenceError.invalidManifest
         }
         var manifest = try reconciledManifest()
+        // Checked before anything is staged or journaled. A check at commit would leave the
+        // journaled transaction behind, and every later replay would fail on it again.
+        if let base = projectionIndexUpdate?.baseDigest {
+            let current = try Self.projectionIndexDigest(
+                intervals: manifest.projectionIntervals ?? [:], repairs: manifest.projectionRepairs ?? [:]
+            )
+            guard current == base else { throw ProjectionIndexError.staleIndex }
+        }
         var transactions = try loadEnqueueTransactions()
         guard pendingGenerationRetirements.allSatisfy({
             !$0.key.isEmpty && $0.value > 0
@@ -2651,14 +2659,6 @@ public final class FileOutbox {
         guard transaction.version == EnqueueTransaction.currentVersion,
               !transaction.entries.isEmpty else {
             throw SequenceError.invalidManifest
-        }
-        // Checked before any payload file moves, so a stale update leaves nothing behind.
-        if let base = transaction.projectionIndexUpdate?.baseDigest {
-            let current = try Self.projectionIndexDigest(
-                intervals: initialManifest.projectionIntervals ?? [:],
-                repairs: initialManifest.projectionRepairs ?? [:]
-            )
-            guard current == base else { throw ProjectionIndexError.staleIndex }
         }
         var manifest = initialManifest
         var knownIDs = Set(manifest.entries.map(\.id))
