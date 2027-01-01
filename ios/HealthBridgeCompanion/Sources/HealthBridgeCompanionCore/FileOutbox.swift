@@ -1234,9 +1234,10 @@ public final class FileOutbox {
                   let window = observation.statisticsWindow,
                   let start = HealthBridgeUTCFormatter.date(from: window.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: window.endTime) else { continue }
-            let observationCalendar = Self.projectionCalendar(
-                zoneIdentifier: manifest.projectionCalendarZones?[observation.sequence]
-            )
+            // Without the producer zone, the device zone may differ. Leave the repair pending instead of completing days in the wrong zone.
+            guard let zoneIdentifier = manifest.projectionCalendarZones?[observation.sequence],
+                  TimeZone(identifier: zoneIdentifier) != nil else { continue }
+            let observationCalendar = Self.projectionCalendar(zoneIdentifier: zoneIdentifier)
             let samples = completedProjectionSamples(
                 batch, sourceKey: cursor.sourceKey, typeCode: observation.typeCode,
                 start: start, end: end, calendar: observationCalendar
