@@ -160,7 +160,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             } catch {
                 viewModel.refreshPendingOutboxCount()
                 viewModel.statusIsError = true
-                viewModel.statusMessage = "Sync is blocked until private storage is recovered: \(viewModel.describe(error))"
+                viewModel.statusMessage = "Sync is blocked until private storage is recovered: \(viewModel.describeForStatus(error))"
                 return
             }
 
@@ -1097,7 +1097,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     }
                 } catch {
                     statusIsError = true
-                    statusMessage = "Saving connection settings failed: \(describe(error))"
+                    statusMessage = "Saving connection settings failed: \(describeForStatus(error))"
                     return
                 }
 
@@ -1260,7 +1260,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 setStatus(.mailboxFolderReady, "Mailbox folder is ready on this iPhone. Receiver delivery has not been verified.")
             } catch {
                 statusIsError = true
-                setStatus(.connectionFailed, "Encrypted iCloud mailbox check failed: \(describe(error))")
+                setStatus(.connectionFailed, "Encrypted iCloud mailbox check failed: \(describeForStatus(error))")
             }
             return
         }
@@ -1278,7 +1278,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             setStatus(.connectionVerified, "Connection check passed with HTTP \(result.statusCode).")
         } catch {
             statusIsError = true
-            setStatus(.connectionFailed, "Local bridge check failed: \(describe(error))")
+            setStatus(.connectionFailed, "Local bridge check failed: \(describeForStatus(error))")
         }
     }
 
@@ -1462,7 +1462,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch {
             refreshPendingOutboxCount()
             statusIsError = true
-            statusMessage = "Queued upload retry is blocked until private storage is recovered: \(describe(error))"
+            statusMessage = "Queued upload retry is blocked until private storage is recovered: \(describeForStatus(error))"
             return false
         }
         guard let outbox else {
@@ -1531,13 +1531,13 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             } catch {
                 refreshPendingOutboxCount()
                 statusIsError = true
-                statusMessage = "Queued Sleep epoch recovery failed: \(describe(error))"
+                statusMessage = "Queued Sleep epoch recovery failed: \(describeForStatus(error))"
                 return false
             }
         } catch {
             refreshPendingOutboxCount()
             statusIsError = true
-            statusMessage = "Queued upload retry failed: \(describe(error))"
+            statusMessage = "Queued upload retry failed: \(describeForStatus(error))"
             return false
         }
     }
@@ -1628,7 +1628,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                         } catch {
                             self.refreshPendingOutboxCount()
                             self.statusIsError = true
-                            self.statusMessage = "Starting queued-upload deletion failed: \(self.describe(error))"
+                            self.statusMessage = "Starting queued-upload deletion failed: \(self.describeForStatus(error))"
                             return false
                         }
                         return await self.performClearPendingOutbox()
@@ -1643,7 +1643,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             return false
         } catch {
             statusIsError = true
-            statusMessage = "Private sync-state reset failed: \(describe(error))"
+            statusMessage = "Private sync-state reset failed: \(describeForStatus(error))"
             return false
         }
         guard cleared else { return false }
@@ -1652,7 +1652,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 try await preparePrivateStorageForUploadAdmission()
             } catch {
                 statusIsError = true
-                statusMessage = "Private storage recovery failed: \(describe(error))"
+                statusMessage = "Private storage recovery failed: \(describeForStatus(error))"
             }
             return false
         }
@@ -1725,7 +1725,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch {
             refreshPendingOutboxCount()
             statusIsError = true
-            statusMessage = "Clearing queued uploads failed: \(describe(error))"
+            statusMessage = "Clearing queued uploads failed: \(describeForStatus(error))"
             return false
         }
     }
@@ -1815,7 +1815,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch {
             refreshMailboxKeyDiagnosticState()
             statusIsError = true
-            statusMessage = "Mailbox connection key recovery failed: \(describe(error))"
+            statusMessage = "Mailbox connection key recovery failed: \(describeForStatus(error))"
         }
     }
 
@@ -1979,7 +1979,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch {
             refreshPendingOutboxCount()
             statusIsError = true
-            statusMessage = "Queued-upload deletion recovery failed. Uploads remain blocked: \(describe(error))"
+            statusMessage = "Queued-upload deletion recovery failed. Uploads remain blocked: \(describeForStatus(error))"
             return false
         }
     }
@@ -4319,7 +4319,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             )
             hasTransientPrivateStorageFailure = true
             statusIsError = true
-            statusMessage = "Background refresh deferred because durable Apple Health change tracking is unreadable: \(describe(error))"
+            statusMessage = "Background refresh deferred because durable Apple Health change tracking is unreadable: \(describeForStatus(error))"
             backgroundSyncStatus = statusMessage
             return
         }
@@ -4538,7 +4538,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             return
         } catch {
             statusIsError = true
-            statusMessage = "Connection test could not acquire private storage access: \(describe(error))"
+            statusMessage = "Connection test could not acquire private storage access: \(describeForStatus(error))"
         }
     }
 
@@ -4571,7 +4571,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             )
         } catch {
             statusIsError = true
-            setStatus(.connectionFailed, "Receiver test failed: \(describe(error))")
+            setStatus(.connectionFailed, "Receiver test failed: \(describeForStatus(error))")
         }
     }
 
@@ -4755,7 +4755,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             statusIsError = true
-            setStatus(.syncFailed(.steps), "Step sync failed: \(describe(error))")
+            setStatus(.syncFailed(.steps), "Step sync failed: \(describeForStatus(error))")
             return .failed
         }
         #else
@@ -4922,7 +4922,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             statusIsError = true
-            setStatus(.syncFailed(.dailyActivity), "Daily activity total sync failed: \(describe(error))")
+            setStatus(.syncFailed(.dailyActivity), "Daily activity total sync failed: \(describeForStatus(error))")
             return .failed
         }
         #else
@@ -5027,7 +5027,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             )
         } catch {
             statusIsError = true
-            setStatus(.syncFailed(.workouts), "Workout sync failed: \(describe(error))")
+            setStatus(.syncFailed(.workouts), "Workout sync failed: \(describeForStatus(error))")
         }
         #else
         statusIsError = true
@@ -5129,7 +5129,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             )
         } catch {
             statusIsError = true
-            statusMessage = "[ECG] ECG sync failed: \(describe(error))"
+            statusMessage = "[ECG] ECG sync failed: \(describeForStatus(error))"
         }
         #else
         statusIsError = true
@@ -5319,7 +5319,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             statusIsError = true
-            statusMessage = "[Medication] Medication sync failed: \(describe(error))"
+            statusMessage = "[Medication] Medication sync failed: \(describeForStatus(error))"
             return false
         }
         #else
@@ -5398,7 +5398,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
             pendingExportImportSummary = nil
             if error is CancellationError { return }
             statusIsError = true
-            statusMessage = "[Export] Could not read that file: \(describe(error))"
+            statusMessage = "[Export] Could not read that file: \(describeForStatus(error))"
         }
     }
 
@@ -5450,7 +5450,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 : "\(count) queued. They will send when your server confirms."
         } catch {
             statusIsError = true
-            statusMessage = "[Export] Send failed: \(describe(error))"
+            statusMessage = "[Export] Send failed: \(describeForStatus(error))"
         }
     }
 
@@ -5464,7 +5464,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         pendingExportImportSummary = nil
         exportSendNotice = nil
         statusIsError = true
-        statusMessage = "[Export] Could not open that file: \(describe(error))"
+        statusMessage = "[Export] Could not open that file: \(describeForStatus(error))"
     }
 
     /// Discards a parsed export without sending it.
@@ -5630,7 +5630,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             statusIsError = true
-            setStatus(.syncFailed(.workouts), "Anchored workout sync failed: \(describe(error))")
+            setStatus(.syncFailed(.workouts), "Anchored workout sync failed: \(describeForStatus(error))")
             return false
         }
         #else
@@ -5876,7 +5876,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 executionMode: executionMode
             )
             statusIsError = true
-            setStatus(.syncFailed(.sleep), "Anchored sleep sync failed: \(describe(error))")
+            setStatus(.syncFailed(.sleep), "Anchored sleep sync failed: \(describeForStatus(error))")
             return false
         }
         #else
@@ -6114,7 +6114,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     executionMode: mode.executionMode
                 )
                 statusIsError = true
-                statusMessage = describe(error)
+                statusMessage = describeForStatus(error)
                 return
             }
             let (cursorStore, progressScope) = progressStorage
@@ -7179,7 +7179,7 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         } catch {
             refreshPendingOutboxCount()
             statusIsError = true
-            statusMessage = "[Outbox] Could not discard rejected uploads: \(describe(error))"
+            statusMessage = "[Outbox] Could not discard rejected uploads: \(describeForStatus(error))"
         }
     }
 
@@ -7470,6 +7470,14 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
         let text = describe(error)
         guard error is CancellationError else { return text }
         return text + " | domain=swift.cancellationerror"
+    }
+
+    /// Visible status text: the readable message only. The full description, with its
+    /// domain and code, is kept for diagnostics and never shown in the status line.
+    private func describeForStatus(_ error: Error) -> String {
+        let full = describe(error)
+        guard let range = full.range(of: " | domain=") else { return full }
+        return String(full[..<range.lowerBound])
     }
 
     private func describe(_ error: Error) -> String {
