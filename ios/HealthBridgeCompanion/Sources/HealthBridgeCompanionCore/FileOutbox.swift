@@ -1105,11 +1105,15 @@ public final class FileOutbox {
         defer { stateLock.unlock() }
         let manifest = try reconciledManifest()
         let source = batch.sources.first?.sourceKey ?? HealthBridgeAppleHealthSource.phone.sourceKey
+        // The producer zone recorded for this sequence wins, so a later time-zone change cannot
+        // move the day boundaries. The parameter is used only for sequences with no stored zone.
+        let storedZone = manifest.projectionCalendarZones?[order.sequence]
+        let observationCalendar = storedZone == nil ? calendar : Self.projectionCalendar(zoneIdentifier: storedZone)
         return retirements.filter { type, _ in
             guard let start = HealthBridgeUTCFormatter.date(from: batch.exportWindow.startTime),
                   let end = HealthBridgeUTCFormatter.date(from: batch.exportWindow.endTime) else { return false }
             let samples = completedProjectionSamples(
-                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: calendar
+                batch, sourceKey: source, typeCode: type, start: start, end: end, calendar: observationCalendar
             )
             let key = receiverBindingID + "\n" + source + "\n" + GenericQuantityCoveragePolicy.canonicalTypeCode(for: type)
             return !samples.isEmpty && subtractProjectionCoverage(

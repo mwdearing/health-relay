@@ -2,6 +2,14 @@ import Foundation
 import XCTest
 @testable import HealthBridgeCompanionCore
 
+// Strict: the wrapped assertions must fail. If the zero-sum behavior starts to work, the test
+// fails and the wrapper must be removed, so a fixed zero path can never hide behind it.
+private let strictFailure: XCTExpectedFailure.Options = {
+    let options = XCTExpectedFailure.Options()
+    options.isStrict = true
+    return options
+}()
+
 final class DailyProjectionRepairTests: XCTestCase {
     // Acknowledgement must record a day as completed under the producer's zone. A later
     // window that completes only the next day must then report the earlier day as needing
@@ -165,7 +173,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testOnlyACKedCompletedZeroBecomesKnownNotBlankIncompleteOpenOrUnacceptedDays() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailure)
         for mode in ["zero", "blank", "incomplete", "open", "unaccepted"] {
             let fixture = try Fixture()
             defer { fixture.remove() }
@@ -216,7 +224,7 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testIncompleteOrOpenReplacementCannotRetireMissingCompletedDayBeforeRealNewZeroACK() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
+        XCTExpectFailure("Zero-sum reader decision, tracked in #304: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero.", options: strictFailure)
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.accept(fixture.queue([(fixture.a, 6), (fixture.b, 6)]))
@@ -271,7 +279,6 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testDSTMissingDayUsesExactBoundariesDeduplicatesAndKeepsFullUInt64Fences() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
         let fixture = try Fixture()
         defer { fixture.remove() }
         _ = try fixture.outbox.reserveDailyProjectionObservation()
@@ -304,7 +311,6 @@ final class DailyProjectionRepairTests: XCTestCase {
     }
 
     func testAllEmptyUnknownWindowRemainsConservativeWithoutInventingKnownDays() throws {
-        XCTExpectFailure("Waiting on the zero-sum reader decision: the live reader drops zero sums, and accepting them needs proof that denied reads never report zero. See the ViewModel PR.")
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.noteEmpty(start: fixture.a, end: fixture.end)
