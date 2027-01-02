@@ -73,9 +73,9 @@ Samples represent scalar or interval observations. Required identity fields are
 and `unit`. Ingest uses source plus client record identity for idempotent
 storage.
 
-The phone does not send zero daily totals today. HealthKit's statistics query cannot
-tell a real zero from a denied read, so the iPhone app drops zero sums and the last
-known total stays visible (issue #304 tracks this; it stays open). The receiver accepts an explicit
+The phone does not send zero daily totals today. The iPhone app does not currently
+distinguish a real zero from a denied read, so it drops zero sums and the last known
+total stays visible (issue #304 tracks this; it stays open). The receiver accepts an explicit
 finite zero total when one arrives and reuses the same day/type identity as a positive
 total. Negative, nonfinite, incomplete, and unselected aggregates are not published.
 A missing sum or an empty, permission-ambiguous query emits neither a zero nor
