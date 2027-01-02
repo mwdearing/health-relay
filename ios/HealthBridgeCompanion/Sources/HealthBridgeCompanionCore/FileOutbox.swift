@@ -1830,11 +1830,14 @@ public final class FileOutbox {
         if fileManager.fileExists(atPath: item.fileURL.path) {
             try fileManager.removeItem(at: item.fileURL)
         }
+        #if !HEALTH_BRIDGE_MAILBOX_QA
         // A failed prune only keeps zones longer, so it must not fail the upload.
         try? pruneProjectionCalendarZones()
+        #endif
         _ = try reconciledManifest()
     }
 
+    #if !HEALTH_BRIDGE_MAILBOX_QA
     /// Drops producer calendar zones that no live payload can still acknowledge.
     /// Fails safe: a pending enqueue, any envelope artifact, or any unreadable or
     /// unrecognised payload keeps every zone.
@@ -1872,6 +1875,7 @@ public final class FileOutbox {
         pruned.projectionCalendarZones = kept
         try persistManifest(pruned)
     }
+    #endif
 
     private func requireDirectRetirementAllowed(itemID: String) throws {
         let current = try reconciledManifest().entries.first { $0.id == itemID }
