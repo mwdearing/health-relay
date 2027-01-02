@@ -22,7 +22,7 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
         XCTAssertEqual(try outbox.pendingItems().count, 0)
         XCTAssertEqual(try outbox.quarantinedItems().count, 1)
 
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "1.0"), 1)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "1.0"), 1)
         let pending = try outbox.pendingItems()
         XCTAssertEqual(pending.count, 1)
         XCTAssertEqual(try Data(contentsOf: pending[0].fileURL), payload)
@@ -31,11 +31,11 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
 
         // Same version: nothing moves, even when a window is quarantined again.
         try quarantineOnly(outbox, Data("window-two".utf8))
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "1.0"), 0)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "1.0"), 0)
         XCTAssertEqual(try outbox.quarantinedItems().count, 1)
 
         // A new version requeues it.
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "1.1"), 1)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "1.1"), 1)
         XCTAssertEqual(try outbox.pendingItems().count, 2)
     }
 
@@ -43,7 +43,7 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
         let (outbox, directory) = try makeOutbox()
         defer { try? FileManager.default.removeItem(at: directory) }
         try quarantineOnly(outbox, Data("window".utf8))
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "2.0"), 1)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "2.0"), 1)
 
         let item = try XCTUnwrap(try outbox.pendingItems().first)
         try outbox.markUploaded(item)
@@ -55,11 +55,11 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
         let (outbox, directory) = try makeOutbox()
         defer { try? FileManager.default.removeItem(at: directory) }
         try quarantineOnly(outbox, Data("window".utf8))
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "3.0"), 1)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "3.0"), 1)
 
         let item = try XCTUnwrap(try outbox.pendingItems().first)
         _ = try outbox.quarantineItem(id: item.id, reason: .invalidPayload, statusCode: 422)
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "3.0"), 0)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "3.0"), 0)
         XCTAssertEqual(try outbox.quarantinedItems().count, 1)
         XCTAssertEqual(try outbox.pendingItems().count, 0)
     }
@@ -69,8 +69,27 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         try quarantineOnly(outbox, Data("window".utf8))
         XCTAssertEqual(try outbox.discardQuarantinedUploads(), 1)
-        XCTAssertEqual(try outbox.requeueQuarantinedOnce(appVersion: "4.0"), 0)
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "4.0"), 0)
         XCTAssertEqual(try outbox.pendingItems().count, 0)
+    }
+
+    func testWindowForAnotherReceiverStaysQuarantined() throws {
+        let (outbox, directory) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try quarantineOnly(outbox, Data("window".utf8))
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-b", appVersion: "5.0"), 0)
+        XCTAssertEqual(try outbox.quarantinedItems().count, 1)
+        XCTAssertEqual(try outbox.pendingItems().count, 0)
+    }
+
+    func testRequeueLeavesUploadQueueUnblocked() throws {
+        let (outbox, directory) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try quarantineOnly(outbox, Data("window".utf8))
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "6.0"), 1)
+        // The marker must not be read as a queued payload.
+        XCTAssertEqual(try outbox.pendingItems().count, 1)
+        XCTAssertEqual(try outbox.uploadablePendingItems(for: "receiver-a").count, 1)
     }
 
     func testRecordWithoutReceiverIdentityStillDecodes() throws {

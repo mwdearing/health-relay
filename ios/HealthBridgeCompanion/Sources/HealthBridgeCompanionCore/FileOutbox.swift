@@ -1814,15 +1814,20 @@ public final class FileOutbox {
         let appVersion: String
     }
 
-    private static let quarantineRequeueMarkerFileName = "quarantine-requeue-version.json"
+    // No .json extension: payload scans treat every .json in the outbox as a queued payload.
+    private static let quarantineRequeueMarkerFileName = "quarantine-requeue-version.marker"
 
     /// Re-enqueues each quarantined window once per app version, using its stored bytes and
     /// the receiver identity recorded with it. Windows without that identity, and windows
-    /// whose observation namespace is no longer current, stay quarantined. The cursor is not
-    /// moved: quarantine already advanced it. Returns how many windows were re-enqueued.
+    /// whose observation namespace is no longer current, and windows bound to any receiver other
+    /// than `currentReceiverIdentity`, stay quarantined. The cursor is not moved: quarantine
+    /// already advanced it. Returns how many windows were re-enqueued.
     @discardableResult
-    public func requeueQuarantinedOnce(appVersion: String) throws -> Int {
+    public func requeueQuarantinedOnce(currentReceiverIdentity: String, appVersion: String) throws -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         try requireUploadAdmission()
+        guard !currentReceiverIdentity.isEmpty else { return 0 }
         let markerURL = directory.appendingPathComponent(Self.quarantineRequeueMarkerFileName)
         if let stored = try? JSONDecoder().decode(
             QuarantineRequeueMarker.self,
@@ -1838,7 +1843,7 @@ public final class FileOutbox {
 
         var requeued = 0
         for record in try quarantinedItems() {
-            guard let identity = record.receiverIdentity, !identity.isEmpty,
+            guard let identity = record.receiverIdentity, identity == currentReceiverIdentity,
                   let payload = try? Data(contentsOf: quarantinedPayloadURL(for: record.itemID))
             else { continue }
             #if !HEALTH_BRIDGE_MAILBOX_QA
