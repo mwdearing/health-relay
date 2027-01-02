@@ -1347,6 +1347,10 @@ public final class FileOutbox {
             prepared.transaction,
             manifest: prepared.manifest
         )
+        // Once committed, a payload on disk keeps its zone live, so the reservation no longer needs protecting.
+        for entry in prepared.transaction.entries {
+            openProjectionReservations.remove(entry.sequence)
+        }
         #if !HEALTH_BRIDGE_MAILBOX_QA
         noteDiagnosticEnqueue(items, complete: true)
         #endif
