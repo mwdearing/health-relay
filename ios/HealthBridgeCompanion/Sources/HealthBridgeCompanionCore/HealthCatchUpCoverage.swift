@@ -23,7 +23,7 @@ public enum HealthCatchUpCoverage {
     /// daily activity aggregates. Catch-up skips them until that path is routed, so they are
     /// never planned and no coverage is recorded for them. Otherwise a later follow-up would
     /// treat those days as already done.
-    public static let projectionPathTypeCodes: Set<String> = ["steps"]
+    public static let projectionPathTypeCodes: Set<String> = Set(["steps"])
         .union(HealthBridgeBackgroundSync.dailyActivityTypeCodes)
 
     /// The types catch-up may plan. Everything else is dropped before any cursor is read.
