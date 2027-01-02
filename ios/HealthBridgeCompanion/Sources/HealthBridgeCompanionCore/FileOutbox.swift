@@ -346,6 +346,9 @@ public struct FileOutboxQuarantineRecord: Codable, Equatable, Identifiable, Send
     public let statusCode: Int
     public let quarantinedAt: Date
     public let byteCount: Int
+    /// Receiver the window was bound to. Optional so records written before it existed still
+    /// decode; a record without it is never requeued.
+    public let receiverIdentity: String?
 
     public var id: String { itemID }
 
@@ -354,13 +357,15 @@ public struct FileOutboxQuarantineRecord: Codable, Equatable, Identifiable, Send
         reason: PermanentUploadRejection,
         statusCode: Int,
         quarantinedAt: Date,
-        byteCount: Int
+        byteCount: Int,
+        receiverIdentity: String? = nil
     ) {
         self.itemID = itemID
         self.reason = reason
         self.statusCode = statusCode
         self.quarantinedAt = quarantinedAt
         self.byteCount = byteCount
+        self.receiverIdentity = receiverIdentity
     }
 }
 
@@ -1700,7 +1705,8 @@ public final class FileOutbox {
             reason: reason,
             statusCode: statusCode,
             quarantinedAt: now,
-            byteCount: (attributes[.size] as? NSNumber)?.intValue ?? 0
+            byteCount: (attributes[.size] as? NSNumber)?.intValue ?? 0,
+            receiverIdentity: item.receiverIdentity
         )
 
         // The cursor advances past a quarantined window with its checkpoint, so the next sync
@@ -1802,6 +1808,77 @@ public final class FileOutbox {
             try discardQuarantinedItem(id: record.itemID)
         }
         return records.count
+    }
+
+    /// True only for a batch whose every cursor is a daily projection observation and which
+    /// carries no samples or other records. Anything else (including undecodable bytes) is not
+    /// requeued: an old sample replayed over a newer one, or one deleted since, would put wrong
+    /// health data back.
+    static func isProjectionOnlyPayload(_ payload: Data) -> Bool {
+        guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: payload) else {
+            return false
+        }
+        guard batch.samples.isEmpty, batch.workouts.isEmpty, batch.electrocardiograms.isEmpty,
+              batch.medicationDoseEvents.isEmpty, batch.labResults.isEmpty,
+              batch.sleepSessions.isEmpty, batch.deletedRecords.isEmpty
+        else { return false }
+        let cursors = batch.sync.cursors
+        return !cursors.isEmpty
+            && cursors.allSatisfy { $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) }
+    }
+
+    private struct QuarantineRequeueMarker: Codable {
+        let appVersion: String
+    }
+
+    // No .json extension: payload scans treat every .json in the outbox as a queued payload.
+    private static let quarantineRequeueMarkerFileName = "quarantine-requeue-version.marker"
+
+    /// Re-enqueues each quarantined window once per app version, using its stored bytes and
+    /// the receiver identity recorded with it. Windows without that identity, and windows
+    /// whose observation namespace is no longer current, and windows bound to any receiver other
+    /// than `currentReceiverIdentity`, stay quarantined. The cursor is not moved: quarantine
+    /// already advanced it. Returns how many windows were re-enqueued.
+    @discardableResult
+    public func requeueQuarantinedOnce(currentReceiverIdentity: String, appVersion: String) throws -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        try requireUploadAdmission()
+        guard !currentReceiverIdentity.isEmpty else { return 0 }
+        let markerURL = directory.appendingPathComponent(Self.quarantineRequeueMarkerFileName)
+        if let stored = try? JSONDecoder().decode(
+            QuarantineRequeueMarker.self,
+            from: Data(contentsOf: markerURL)
+        ), stored.appVersion == appVersion {
+            return 0
+        }
+        // The marker is written before any window moves, so a crash mid-run strands the rest
+        // until the next version and no window is ever requeued twice within one version.
+        let markerData = try JSONEncoder().encode(QuarantineRequeueMarker(appVersion: appVersion))
+        try markerData.write(to: markerURL, options: [.atomic])
+        try Self.applySensitiveFileAttributes(to: markerURL, fileManager: fileManager)
+
+        var requeued = 0
+        for record in try quarantinedItems() {
+            guard let identity = record.receiverIdentity, identity == currentReceiverIdentity,
+                  let payload = try? Data(contentsOf: quarantinedPayloadURL(for: record.itemID)),
+                  Self.isProjectionOnlyPayload(payload)
+            else { continue }
+            #if !HEALTH_BRIDGE_MAILBOX_QA
+            // A window from an old observation namespace is refused at enqueue. Leave it quarantined.
+            let manifest = try reconciledManifest()
+            if (try? requireObservationNamespaceCurrent([payload], manifest: manifest)) == nil {
+                continue
+            }
+            #endif
+            // Same bytes, new sequence. A crash before the two removals below repeats only
+            // the enqueue, and the receiver upserts records by client id, so the repeat is harmless.
+            _ = try enqueueSequence([payload], receiverIdentity: identity)
+            try removeIfExists(quarantinedPayloadURL(for: record.itemID))
+            try removeIfExists(quarantineRecordURL(for: record.itemID))
+            requeued += 1
+        }
+        return requeued
     }
 
     private var quarantineDirectory: URL {
