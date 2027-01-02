@@ -740,7 +740,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
 
         XCTAssertTrue(didFinish)
         XCTAssertTrue(observerPreparationCompleted)
-        let entry = await XCTWaiter.fulfillment(of: [bootstrapEntered], timeout: 2)
+        let entry = await XCTWaiter.fulfillment(of: [bootstrapEntered], timeout: resetAdmissionWaitTimeout)
         XCTAssertEqual(entry, .completed)
         guard entry == .completed else {
             blocker.release()
@@ -797,7 +797,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let backgroundLaunch = Task { @MainActor in
             await runtime.bootstrap()
         }
-        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: 2)
+        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: resetAdmissionWaitTimeout)
         XCTAssertEqual(entry, .completed)
         guard entry == .completed else {
             backgroundLaunch.cancel()
@@ -1114,7 +1114,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             XCTAssertEqual(diagnostics.latestRecord?.failure?.category, .cancellation)
             returned.fulfill()
         }
-        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: 2)
+        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: resetAdmissionWaitTimeout)
         XCTAssertEqual(entry, .completed)
         guard entry == .completed else { task.cancel(); return }
         task.cancel()
@@ -1525,14 +1525,14 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let bootstrapTask = Task { @MainActor in
             await viewModel.bootstrap()
         }
-        await fulfillment(of: [cleanupStarted], timeout: 1)
+        await fulfillment(of: [cleanupStarted], timeout: resetAdmissionWaitTimeout)
 
         let cancellationReturned = expectation(description: "pending pairing cancellation returned")
         let cancellationTask = Task { @MainActor in
             await viewModel.cancelPendingPairing()
             cancellationReturned.fulfill()
         }
-        await fulfillment(of: [cleanupCancelled], timeout: 1)
+        await fulfillment(of: [cleanupCancelled], timeout: resetAdmissionWaitTimeout)
         XCTAssertTrue(try pairingStateStore.hasPendingCancellation())
         XCTAssertNotNil(settingsStore.terminalCancellationExpectedGeneration)
 
@@ -1633,7 +1633,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let cancellationTask = Task { @MainActor in
             await viewModel.cancelPendingPairing()
         }
-        await fulfillment(of: [drainStarted], timeout: 1)
+        await fulfillment(of: [drainStarted], timeout: resetAdmissionWaitTimeout)
         XCTAssertTrue(try pairingStateStore.hasPendingCancellation())
         XCTAssertEqual(
             settingsStore.terminalCancellationExpectedGeneration,
@@ -2015,14 +2015,14 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
         let initialBootstrapTask = Task { @MainActor in
             await viewModel.bootstrap()
         }
-        await fulfillment(of: [cleanupStarted], timeout: 1)
+        await fulfillment(of: [cleanupStarted], timeout: resetAdmissionWaitTimeout)
 
         let resetReturned = expectation(description: "confirmed reset returned")
         let resetTask = Task { @MainActor in
             await viewModel.clearPendingOutbox()
             resetReturned.fulfill()
         }
-        await fulfillment(of: [cleanupCancelled], timeout: 1)
+        await fulfillment(of: [cleanupCancelled], timeout: resetAdmissionWaitTimeout)
 
         let racingBootstrapReturned = expectation(
             description: "bootstrap requested during reset cancellation was rejected"
@@ -2282,7 +2282,7 @@ final class HealthBridgeCompanionResetAdmissionTests: XCTestCase {
             confirmationFinished.fulfill()
         }
 
-        let result = await XCTWaiter.fulfillment(of: [confirmationFinished], timeout: 3)
+        let result = await XCTWaiter.fulfillment(of: [confirmationFinished], timeout: resetAdmissionWaitTimeout)
         XCTAssertEqual(result, .completed)
         XCTAssertEqual(networkRecorder.requestURLs.map(\.absoluteString), [
             "http://127.0.0.1:8765/v1/pairing/redeem",
