@@ -175,11 +175,11 @@ final class ProjectionZonePruneTests: XCTestCase {
         ))
         outbox.enqueueBoundaryHook = { _ in }
 
-        // Retiring the committed item triggers a prune while the journal is still pending.
+        // markUploaded reconciles first: recoverEnqueueTransactionsIfNeeded finishes the crashed
+        // enqueue because its staged payload exists. Its zone is live, and the uploaded item's
+        // zone is released. The pending-journal guard is a backstop here, not reachable via markUploaded.
         try outbox.markUploaded(earlier.item)
-        XCTAssertEqual(try storedZoneSequences(directory).count, 2)
-        XCTAssertTrue(try storedZoneSequences(directory).contains(earlier.sequence))
-        XCTAssertTrue(try storedZoneSequences(directory).contains(order.sequence))
+        XCTAssertEqual(try storedZoneSequences(directory), [order.sequence])
 
         // Restart: the journal is recovered, and the pending zone stays while its payload is live.
         let relaunched = try FileOutbox(directory: directory)
