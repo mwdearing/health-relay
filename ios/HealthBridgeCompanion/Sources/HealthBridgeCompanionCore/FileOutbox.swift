@@ -1810,6 +1810,23 @@ public final class FileOutbox {
         return records.count
     }
 
+    /// True only for a batch whose every cursor is a daily projection observation and which
+    /// carries no samples or other records. Anything else (including undecodable bytes) is not
+    /// requeued: an old sample replayed over a newer one, or one deleted since, would put wrong
+    /// health data back.
+    static func isProjectionOnlyPayload(_ payload: Data) -> Bool {
+        guard let batch = try? JSONDecoder().decode(HealthBridgeBatchV1.self, from: payload) else {
+            return false
+        }
+        guard batch.samples.isEmpty, batch.workouts.isEmpty, batch.electrocardiograms.isEmpty,
+              batch.medicationDoseEvents.isEmpty, batch.labResults.isEmpty,
+              batch.sleepSessions.isEmpty, batch.deletedRecords.isEmpty
+        else { return false }
+        let cursors = batch.sync.cursors
+        return !cursors.isEmpty
+            && cursors.allSatisfy { $0.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) }
+    }
+
     private struct QuarantineRequeueMarker: Codable {
         let appVersion: String
     }
@@ -1844,7 +1861,8 @@ public final class FileOutbox {
         var requeued = 0
         for record in try quarantinedItems() {
             guard let identity = record.receiverIdentity, identity == currentReceiverIdentity,
-                  let payload = try? Data(contentsOf: quarantinedPayloadURL(for: record.itemID))
+                  let payload = try? Data(contentsOf: quarantinedPayloadURL(for: record.itemID)),
+                  Self.isProjectionOnlyPayload(payload)
             else { continue }
             #if !HEALTH_BRIDGE_MAILBOX_QA
             // A window from an old observation namespace is refused at enqueue. Leave it quarantined.

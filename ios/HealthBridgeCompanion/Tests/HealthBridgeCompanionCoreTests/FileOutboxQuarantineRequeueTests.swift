@@ -92,6 +92,15 @@ final class FileOutboxQuarantineRequeueTests: XCTestCase {
         XCTAssertEqual(try outbox.uploadablePendingItems(for: "receiver-a").count, 1)
     }
 
+    func testNonProjectionPayloadStaysQuarantined() throws {
+        let (outbox, directory) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try quarantineOnly(outbox, Data("sample-window-not-a-batch".utf8))
+        XCTAssertEqual(try outbox.requeueQuarantinedOnce(currentReceiverIdentity: "receiver-a", appVersion: "7.0"), 0)
+        XCTAssertEqual(try outbox.quarantinedItems().count, 1)
+        XCTAssertEqual(try outbox.pendingItems().count, 0)
+    }
+
     func testRecordWithoutReceiverIdentityStillDecodes() throws {
         let legacy = Data("""
         {"itemID":"x","reason":"invalid_payload","statusCode":422,\
