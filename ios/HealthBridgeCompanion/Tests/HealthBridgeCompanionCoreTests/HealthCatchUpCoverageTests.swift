@@ -119,4 +119,73 @@ final class HealthCatchUpCoverageTests: XCTestCase {
         XCTAssertEqual(checkpoint.receiverIdentity, "receiver-a")
         XCTAssertNil(checkpoint.coreLaneUploadProof)
     }
+
+    func testEmptyPassWithoutRecordsIsNotKeptAndWaitsADay() {
+        let now = day("2026-12-23")
+        let outcome = HealthCatchUpCoverage.passOutcome(
+            typeCode: "heart_rate",
+            coveredFrom: ["heart_rate": day("2024-12-23")],
+            sawRecords: false,
+            historyDepth: .allAvailable,
+            now: now,
+            calendar: calendar
+        )
+        XCTAssertEqual(outcome, .completedEmpty(retryAfter: now.addingTimeInterval(86_400)))
+    }
+
+    func testAccessGrantedAfterEmptyPassFillsTheDays() {
+        let now = day("2026-12-23")
+        let retryAfter = now.addingTimeInterval(86_400)
+        // The pass found nothing, so the type waits for its retry time and starts again from now.
+        XCTAssertEqual(
+            HealthCatchUpCoverage.dueTypeCodes(
+                ["heart_rate"],
+                retryAfter: ["heart_rate": retryAfter],
+                now: now
+            ),
+            []
+        )
+        let later = retryAfter.addingTimeInterval(1)
+        XCTAssertEqual(
+            HealthCatchUpCoverage.dueTypeCodes(
+                ["heart_rate"],
+                retryAfter: ["heart_rate": retryAfter],
+                now: later
+            ),
+            ["heart_rate"]
+        )
+        let chunks = HealthCatchUpCoverage.nextChunks(
+            typeCodes: ["heart_rate"],
+            historyDepth: .allAvailable,
+            coveredFrom: [:],
+            now: later,
+            calendar: calendar
+        )
+        XCTAssertEqual(chunks.first?.end, later)
+    }
+
+    func testTypeWithRecordsFinishesWithoutRetry() {
+        let now = day("2026-12-23")
+        let outcome = HealthCatchUpCoverage.passOutcome(
+            typeCode: "heart_rate",
+            coveredFrom: ["heart_rate": day("2024-12-23")],
+            sawRecords: true,
+            historyDepth: .allAvailable,
+            now: now,
+            calendar: calendar
+        )
+        XCTAssertEqual(outcome, .completedWithRecords)
+    }
+
+    func testPassStillInProgressIsNotFinished() {
+        let outcome = HealthCatchUpCoverage.passOutcome(
+            typeCode: "heart_rate",
+            coveredFrom: ["heart_rate": day("2026-12-09")],
+            sawRecords: false,
+            historyDepth: .allAvailable,
+            now: day("2026-12-23"),
+            calendar: calendar
+        )
+        XCTAssertEqual(outcome, .inProgress)
+    }
 }

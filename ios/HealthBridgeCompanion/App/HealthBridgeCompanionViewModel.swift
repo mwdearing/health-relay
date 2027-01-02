@@ -6512,15 +6512,28 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 let now = Date()
                 let sourceKey = HealthBridgeAppleHealthSource.phone.sourceKey
                 let receiverIdentity = progressScope.receiverBindingID
-                let coverage = try HealthCatchUpCoverage.coveredFrom(typeCodes: typeCodes) { kind in
+                let readCursor: (String) throws -> String? = { kind in
                     try cursorStore.cursorValue(
                         receiverBindingID: receiverIdentity,
                         sourceKey: sourceKey,
                         cursorKind: kind
                     )
                 }
+                let retryDates = try HealthCatchUpCoverage.retryDates(
+                    typeCodes: typeCodes,
+                    cursorValue: readCursor
+                )
+                let dueTypes = HealthCatchUpCoverage.dueTypeCodes(
+                    typeCodes,
+                    retryAfter: retryDates,
+                    now: now
+                )
+                let coverage = try HealthCatchUpCoverage.coveredFrom(
+                    typeCodes: dueTypes,
+                    cursorValue: readCursor
+                )
                 var nextChunk: HealthCatchUpChunk?
-                for group in HealthCatchUpCoverage.windowGroups(typeCodes: typeCodes) {
+                for group in HealthCatchUpCoverage.windowGroups(typeCodes: dueTypes) {
                     nextChunk = HealthCatchUpCoverage.nextChunks(
                         typeCodes: group.typeCodes,
                         historyDepth: historyDepth,
@@ -6531,7 +6544,36 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     ).first
                     if nextChunk != nil { break }
                 }
-                guard let chunk = nextChunk else { return }
+                guard let chunk = nextChunk else {
+                    // No window left to read. A type whose whole pass found no records forgets its
+                    // coverage and waits a day before it starts again, so a later grant of Health access
+                    // still fills those days. A type with records keeps its coverage: its gaps are real.
+                    for typeCode in HealthCatchUpCoverage.catchUpTypeCodes(dueTypes) {
+                        let sawRecords = try readCursor(HealthCatchUpCoverage.seenCursorKind(for: typeCode))
+                            == HealthCatchUpCoverage.seenValue
+                        let outcome = HealthCatchUpCoverage.passOutcome(
+                            typeCode: typeCode,
+                            coveredFrom: coverage,
+                            sawRecords: sawRecords,
+                            historyDepth: historyDepth,
+                            now: now
+                        )
+                        guard case let .completedEmpty(retryAfter) = outcome else { continue }
+                        try cursorStore.saveCursorValue(
+                            HealthCatchUpCoverage.clearedValue,
+                            receiverBindingID: receiverIdentity,
+                            sourceKey: sourceKey,
+                            cursorKind: HealthCatchUpCoverage.cursorKind(for: typeCode)
+                        )
+                        try cursorStore.saveCursorValue(
+                            HealthCatchUpCoverage.encode(retryAfter),
+                            receiverBindingID: receiverIdentity,
+                            sourceKey: sourceKey,
+                            cursorKind: HealthCatchUpCoverage.retryCursorKind(for: typeCode)
+                        )
+                    }
+                    return
+                }
 
                 let summaries = try await HealthKitGenericQuantityReader().readQuantitySamples(
                     typeCodes: [chunk.typeCode],
@@ -6566,6 +6608,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                 }
 
                 let payloads = try batches.map { try encoder.encode($0) }
+                try cursorStore.saveCursorValue(
+                    HealthCatchUpCoverage.seenValue,
+                    receiverBindingID: receiverIdentity,
+                    sourceKey: sourceKey,
+                    cursorKind: HealthCatchUpCoverage.seenCursorKind(for: chunk.typeCode)
+                )
                 let checkpoint = HealthCatchUpCoverage.checkpoint(
                     for: chunk,
                     receiverIdentity: receiverIdentity,
@@ -6602,6 +6650,12 @@ final class HealthBridgeCompanionViewModel: ObservableObject {
                     receiverBindingID: progressScope.receiverBindingID,
                     sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
                     cursorKind: HealthCatchUpCoverage.cursorKind(for: typeCode)
+                )
+                try? cursorStore.saveCursorValue(
+                    HealthCatchUpCoverage.clearedValue,
+                    receiverBindingID: progressScope.receiverBindingID,
+                    sourceKey: HealthBridgeAppleHealthSource.phone.sourceKey,
+                    cursorKind: HealthCatchUpCoverage.retryCursorKind(for: typeCode)
                 )
             }
         #endif

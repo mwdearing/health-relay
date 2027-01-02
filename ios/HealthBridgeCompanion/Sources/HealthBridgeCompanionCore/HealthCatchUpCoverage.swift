@@ -103,6 +103,75 @@ public enum HealthCatchUpCoverage {
         )
     }
 
+    /// Set once a window of the type has queued at least one record. Only then is an empty
+    /// window a real gap. Until then, a type that never returns records may just be unauthorized.
+    public static let seenValue = "1"
+
+    public static func seenCursorKind(for typeCode: String) -> String {
+        "catchup.seen.\(typeCode)"
+    }
+
+    /// The earliest time a type whose full pass found nothing may be read again.
+    public static func retryCursorKind(for typeCode: String) -> String {
+        "catchup.retry.\(typeCode)"
+    }
+
+    /// How long a pass that found no records waits before it starts again.
+    public static let emptyPassRetryInterval: TimeInterval = 86_400
+
+    public enum PassOutcome: Equatable, Sendable {
+        /// The planner still has windows to read for this type.
+        case inProgress
+        /// The whole pass is done and the type has records, so its gaps are real. Keep coverage.
+        case completedWithRecords
+        /// The whole pass is done and no record was ever found. Forget coverage, and read again after `retryAfter`.
+        case completedEmpty(retryAfter: Date)
+    }
+
+    public static func passOutcome(
+        typeCode: String,
+        coveredFrom: [String: Date],
+        sawRecords: Bool,
+        historyDepth: HealthHistoryDepth,
+        now: Date,
+        calendar: Calendar = HealthCatchUpPlanner.utcCalendar()
+    ) -> PassOutcome {
+        let remaining = nextChunks(
+            typeCodes: [typeCode],
+            historyDepth: historyDepth,
+            coveredFrom: coveredFrom,
+            now: now,
+            maxChunksPerRun: 1,
+            calendar: calendar
+        )
+        guard remaining.isEmpty else { return .inProgress }
+        if sawRecords { return .completedWithRecords }
+        return .completedEmpty(retryAfter: now.addingTimeInterval(emptyPassRetryInterval))
+    }
+
+    /// Retry times per type, read back from the cursor store.
+    public static func retryDates(
+        typeCodes: [String],
+        cursorValue: (String) throws -> String?
+    ) rethrows -> [String: Date] {
+        var dates: [String: Date] = [:]
+        for typeCode in catchUpTypeCodes(typeCodes) {
+            if let date = decode(try cursorValue(retryCursorKind(for: typeCode))) {
+                dates[typeCode] = date
+            }
+        }
+        return dates
+    }
+
+    /// The types whose retry time has passed, or that have none.
+    public static func dueTypeCodes(
+        _ typeCodes: [String],
+        retryAfter: [String: Date],
+        now: Date
+    ) -> [String] {
+        catchUpTypeCodes(typeCodes).filter { retryAfter[$0].map { $0 <= now } ?? true }
+    }
+
     /// The checkpoint saved with a chunk's queued batch. Accepting the batch sets coverage
     /// to the chunk's start.
     public static func checkpoint(
