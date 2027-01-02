@@ -996,6 +996,7 @@ public final class FileOutbox {
         manifest.observationNamespace = namespace
         manifest.nextSequence += 1
         try persistManifest(manifest)
+        openProjectionReservations.insert(order.sequence)
         return order
     }
 
@@ -1315,6 +1316,8 @@ public final class FileOutbox {
     }
 
     var enqueueBoundaryHook: (FileOutboxEnqueueBoundary) throws -> Void = { _ in }
+    /// Sequences reserved but not yet enqueued in this process. Their zones must survive a prune.
+    private var openProjectionReservations = Set<UInt64>()
 
     public func enqueueSequence(
         _ payloads: [Data],
@@ -1869,6 +1872,7 @@ public final class FileOutbox {
                 live.insert(observation.sequence)
             }
         }
+        live.formUnion(openProjectionReservations)
         let kept = zones.filter { live.contains($0.key) }
         guard kept.count != zones.count else { return }
         var pruned = current

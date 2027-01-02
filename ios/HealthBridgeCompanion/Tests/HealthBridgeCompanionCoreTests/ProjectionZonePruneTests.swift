@@ -186,6 +186,40 @@ final class ProjectionZonePruneTests: XCTestCase {
         XCTAssertTrue(try storedZoneSequences(directory).contains(order.sequence))
         XCTAssertFalse(try relaunched.pendingItems().isEmpty)
     }
+
+    func testZoneSurvivesPruneInGapBetweenRecordingAndEnqueue() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try FileOutbox(directory: directory)
+        let calendar = try utcCalendar()
+        let dayStart = Date(timeIntervalSince1970: 0)
+        let dayEnd = Date(timeIntervalSince1970: 86_400)
+        let aggregate = HealthKitDailyActivityAggregate(
+            typeCode: type, dayStart: dayStart, dayEnd: dayEnd, value: 1, isComplete: true,
+            timeZoneIdentifier: "UTC"
+        )
+        let base = try XCTUnwrap(DailyActivityAggregateSyncBatchFactory.makeDailyActivityAggregateBatch(
+            aggregates: [aggregate], typeCodes: [type], windowStart: dayStart,
+            windowEnd: dayEnd, generatedAt: dayEnd
+        ))
+        let order = try outbox.reserveDailyProjectionObservation()
+        try outbox.noteProjectionStatisticsWindow(
+            batch: base, order: order, receiverBindingID: receiver,
+            typeCodes: [type], start: dayStart, end: dayEnd, calendar: calendar
+        )
+
+        // Another upload retires inside the gap, before the reserved payload is enqueued.
+        try uploadUnrelatedItem(outbox)
+        XCTAssertEqual(try storedZoneSequences(directory), [order.sequence])
+
+        let observed = try DailyProjectionObservation(
+            order: order, typeCode: type, statisticsWindow: base.exportWindow
+        ).appending(to: base)
+        _ = try XCTUnwrap(outbox.enqueueSequence(
+            [try JSONEncoder().encode(observed)], receiverIdentity: receiver, pendingGenerationRetirements: [:]
+        ).first)
+        XCTAssertEqual(try storedZoneSequences(directory), [order.sequence])
+    }
 }
 
 private enum SyntheticCrash: Error {
