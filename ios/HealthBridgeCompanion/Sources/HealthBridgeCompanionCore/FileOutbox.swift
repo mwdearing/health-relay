@@ -411,6 +411,12 @@ enum FileOutboxEnvelopeFinalizationBoundary: CaseIterable, Equatable {
     case manifestBound
 }
 
+/// Internal crash-point seam for enqueue. Production uses the no-op default.
+enum FileOutboxEnqueueBoundary: Equatable {
+    /// The enqueue journal is durable on disk, but nothing has been committed yet.
+    case journalPersisted
+}
+
 enum FileOutboxCommittedFinalizationBoundary: CaseIterable, Equatable {
     case statePersisted
     case payloadRetired
@@ -990,6 +996,7 @@ public final class FileOutbox {
         manifest.observationNamespace = namespace
         manifest.nextSequence += 1
         try persistManifest(manifest)
+        openProjectionReservations.insert(order.sequence)
         return order
     }
 
@@ -1308,6 +1315,10 @@ public final class FileOutbox {
         return item
     }
 
+    var enqueueBoundaryHook: (FileOutboxEnqueueBoundary) throws -> Void = { _ in }
+    /// Sequences reserved but not yet enqueued in this process. Their zones must survive a prune.
+    private var openProjectionReservations = Set<UInt64>()
+
     public func enqueueSequence(
         _ payloads: [Data],
         receiverIdentity: String,
@@ -1331,10 +1342,16 @@ public final class FileOutbox {
             stagedPayloadCount: payloads.count,
             projectionIndexUpdate: projectionIndexUpdate
         )
+        try enqueueBoundaryHook(.journalPersisted)
         let items = try commitEnqueueTransaction(
             prepared.transaction,
             manifest: prepared.manifest
         )
+        #if !HEALTH_BRIDGE_MAILBOX_QA
+        // Entry sequences come from nextSequence, not the reserved observation sequence, so release by the
+        // observation sequence inside each committed payload. A payload on disk keeps its zone live instead.
+        releaseProjectionReservations(for: payloads)
+        #endif
         #if !HEALTH_BRIDGE_MAILBOX_QA
         noteDiagnosticEnqueue(items, complete: true)
         #endif
@@ -1821,8 +1838,67 @@ public final class FileOutbox {
         if fileManager.fileExists(atPath: item.fileURL.path) {
             try fileManager.removeItem(at: item.fileURL)
         }
+        #if !HEALTH_BRIDGE_MAILBOX_QA
+        // A failed prune only keeps zones longer, so it must not fail the upload.
+        try? pruneProjectionCalendarZones()
+        #endif
         _ = try reconciledManifest()
     }
+
+    #if !HEALTH_BRIDGE_MAILBOX_QA
+    /// Releases reservations whose observation sequence is now carried by a committed payload.
+    private func releaseProjectionReservations(for payloads: [Data]) {
+        let decoder = JSONDecoder()
+        for payload in payloads {
+            guard let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                guard let observation = try? decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                ) else { continue }
+                openProjectionReservations.remove(observation.sequence)
+            }
+        }
+    }
+
+    /// Drops producer calendar zones that no live payload can still acknowledge.
+    /// Fails safe: a pending enqueue, any envelope artifact, or any unreadable or
+    /// unrecognised payload keeps every zone.
+    private func pruneProjectionCalendarZones() throws {
+        guard let current = try loadManifest(),
+              let zones = current.projectionCalendarZones, !zones.isEmpty else { return }
+        guard try loadEnqueueTransactions().isEmpty else { return }
+        let entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let hasEnvelopeState = entries.contains { url in
+            ["hbe", "hbe-staged"].contains(url.pathExtension)
+                || url.lastPathComponent == Self.mailboxEnvelopeIntentFilename
+        }
+        guard !hasEnvelopeState else { return }
+        var payloadURLs = entries.filter { ["json", "staged"].contains($0.pathExtension) }
+        if fileManager.fileExists(atPath: quarantineDirectory.path) {
+            payloadURLs += try fileManager
+                .contentsOfDirectory(at: quarantineDirectory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+        }
+        let decoder = JSONDecoder()
+        var live = Set<UInt64>()
+        for url in payloadURLs {
+            guard let bytes = try? Data(contentsOf: url),
+                  let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: bytes) else { return }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                guard let observation = try? decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                ) else { return }
+                live.insert(observation.sequence)
+            }
+        }
+        live.formUnion(openProjectionReservations)
+        let kept = zones.filter { live.contains($0.key) }
+        guard kept.count != zones.count else { return }
+        var pruned = current
+        pruned.projectionCalendarZones = kept
+        try persistManifest(pruned)
+    }
+    #endif
 
     private func requireDirectRetirementAllowed(itemID: String) throws {
         let current = try reconciledManifest().entries.first { $0.id == itemID }
