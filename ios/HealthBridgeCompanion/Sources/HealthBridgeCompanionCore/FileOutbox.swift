@@ -1347,10 +1347,11 @@ public final class FileOutbox {
             prepared.transaction,
             manifest: prepared.manifest
         )
-        // Once committed, a payload on disk keeps its zone live, so the reservation no longer needs protecting.
-        for entry in prepared.transaction.entries {
-            openProjectionReservations.remove(entry.sequence)
-        }
+        #if !HEALTH_BRIDGE_MAILBOX_QA
+        // Entry sequences come from nextSequence, not the reserved observation sequence, so release by the
+        // observation sequence inside each committed payload. A payload on disk keeps its zone live instead.
+        releaseProjectionReservations(for: payloads)
+        #endif
         #if !HEALTH_BRIDGE_MAILBOX_QA
         noteDiagnosticEnqueue(items, complete: true)
         #endif
@@ -1845,6 +1846,20 @@ public final class FileOutbox {
     }
 
     #if !HEALTH_BRIDGE_MAILBOX_QA
+    /// Releases reservations whose observation sequence is now carried by a committed payload.
+    private func releaseProjectionReservations(for payloads: [Data]) {
+        let decoder = JSONDecoder()
+        for payload in payloads {
+            guard let batch = try? decoder.decode(HealthBridgeBatchV1.self, from: payload) else { continue }
+            for cursor in batch.sync.cursors where cursor.cursorKind.hasPrefix(DailyProjectionObservation.cursorPrefix) {
+                guard let observation = try? decoder.decode(
+                    DailyProjectionObservation.self, from: Data(cursor.cursorValue.utf8)
+                ) else { continue }
+                openProjectionReservations.remove(observation.sequence)
+            }
+        }
+    }
+
     /// Drops producer calendar zones that no live payload can still acknowledge.
     /// Fails safe: a pending enqueue, any envelope artifact, or any unreadable or
     /// unrecognised payload keeps every zone.
