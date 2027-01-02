@@ -23,8 +23,10 @@ final class HealthCatchUpPlannerTests: XCTestCase {
             maxChunksPerRun: 20,
             calendar: calendar
         )
-        XCTAssertEqual(chunks.map(\.end), [day("2026-12-23"), day("2026-12-16")])
-        XCTAssertEqual(chunks.map(\.start), [day("2026-12-16"), day("2026-12-09")])
+        // Newest first, 7-day windows down to the floor: 12-23 to 12-16, 12-16 to 12-09,
+        // 12-09 to 12-02, then the last window clipped at the floor (12-02 to 12-01 is empty, so 12-02 to 12-01 is dropped by the floor check).
+        XCTAssertEqual(chunks.map(\.end), [day("2026-12-23"), day("2026-12-16"), day("2026-12-09"), day("2026-12-02")])
+        XCTAssertEqual(chunks.map(\.start), [day("2026-12-16"), day("2026-12-09"), day("2026-12-02"), day("2026-12-01")])
         XCTAssertTrue(chunks.allSatisfy { $0.typeCode == "heart_rate" })
     }
 

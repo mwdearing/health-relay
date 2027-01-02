@@ -46,7 +46,7 @@ final class HealthCatchUpCoverageTests: XCTestCase {
 
     func testNoStoredCoverageStartsFromNow() {
         let chunks = HealthCatchUpCoverage.nextChunks(
-            typeCodes: ["steps"],
+            typeCodes: ["heart_rate"],
             historyDepth: .allAvailable,
             coveredFrom: [:],
             now: day("2026-12-23"),
